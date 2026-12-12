@@ -1,9 +1,8 @@
 import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { comparePortableIdentityBaseline, requiredDeploymentPaths, requiredReleaseChecks, verifyRelease, verifyReleaseGateCoverage } from "../packages/build-verifier/dist/index.js";
+import { fetchWithTimeout, readKeychain as keychain, sha256 as sha } from "./lib/cloudflare.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const targets = JSON.parse(readFileSync(resolve(root, "docs/operations/portable-a6-targets.json"), "utf8"));
@@ -23,15 +22,10 @@ const plan = JSON.parse(readFileSync(resolve(stage, "plan.json"), "utf8"));
 const manifest = JSON.parse(readFileSync(resolve(stage, "files.json"), "utf8"));
 const appFiles = manifest.entries.filter(({ path }) => path.startsWith("app/"));
 const available = appFiles.map(({ path }) => `/${path}`);
-const sha = (data) => createHash("sha256").update(data).digest("hex");
-function keychain(service) {
-  try { return execFileSync("/usr/bin/security", ["find-generic-password", "-a", process.env.USER ?? "", "-s", service, "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
-  catch { return undefined; }
-}
 const token = process.env.CLOUDFLARE_API_TOKEN || keychain("PWA Platform Cloudflare Pages");
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || keychain("PWA Platform Cloudflare Pages Account ID");
 if (!token || !accountId) throw new Error("A6 Pages read credential unavailable");
-const projectResponse = await globalThis.fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${target.project}`, { headers: { Authorization: `Bearer ${token}` } });
+const projectResponse = await fetchWithTimeout(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${target.project}`, { headers: { Authorization: `Bearer ${token}` } });
 if (!projectResponse.ok) throw new Error(`A6 project lookup HTTP ${projectResponse.status}`);
 const projectBody = await projectResponse.json();
 const current = projectBody.result?.canonical_deployment;
@@ -40,7 +34,7 @@ if (!projectBody.success || projectBody.result?.name !== target.project ||
   current.environment !== "production" || current.latest_stage?.status !== "success") {
   throw new Error("A6 expected deployment is not the successful production deployment");
 }
-const historyResponse = await globalThis.fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${target.project}/deployments`, { headers: { Authorization: `Bearer ${token}` } });
+const historyResponse = await fetchWithTimeout(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${target.project}/deployments`, { headers: { Authorization: `Bearer ${token}` } });
 if (!historyResponse.ok) throw new Error(`A6 deployment history HTTP ${historyResponse.status}`);
 const historyBody = await historyResponse.json();
 if (!historyBody.success || !Array.isArray(historyBody.result) ||
@@ -69,7 +63,7 @@ if (args.version === "v2") {
 const responses = {};
 const paths = [];
 for (const path of requiredDeploymentPaths(plan, available)) {
-  const response = await globalThis.fetch(new globalThis.URL(path, target.origin), { redirect: "follow", cache: "no-store" });
+  const response = await fetchWithTimeout(new globalThis.URL(path, target.origin), { redirect: "follow", cache: "no-store" });
   const bytes = Buffer.from(await response.arrayBuffer());
   const headerEntries = Object.fromEntries(response.headers.entries());
   const expected = appFiles.find((entry) => `/${entry.path}` === path)?.sha256 ??

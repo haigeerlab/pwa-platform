@@ -1,11 +1,8 @@
 import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { CLOUDFLARE_PROJECTS as projects, FINGERPRINTED_ASSET_RE, fetchWithTimeout, readKeychain as keychain, sha256 } from "./lib/cloudflare.mjs";
 import { spawnPnpm } from "./spawn-pnpm.mjs";
-
-const projects = { react: "pwa-platform-react-demo", vue: "pwa-platform-vue-demo" };
 const args = Object.fromEntries(process.argv.slice(2).map((item) => {
   const match = /^--([a-z-]+)=(.*)$/.exec(item);
   if (!match || !match[2]) throw new Error(`Invalid argument: ${item}`);
@@ -54,7 +51,7 @@ if (!branchDeployments.some((item) => item.Id === deploymentId) || activeDeploym
 }
 const assets = { ...(prior?.assets ?? {}) };
 for (const [path, expected] of Object.entries(receipt.files)) {
-  if (!/^app\/assets\/[a-zA-Z0-9_-]+-[a-zA-Z0-9_-]{8,}\.(?:js|css|png|svg|webp)$/.test(path)) continue;
+  if (!FINGERPRINTED_ASSET_RE.test(path)) continue;
   const bytes = readFileSync(resolve(site, path));
   if (sha256(bytes) !== expected) throw new Error(`Staging asset changed: ${path}`);
   if (assets[path] && assets[path] !== expected) throw new Error(`Retained asset name collision: ${path}`);
@@ -64,7 +61,7 @@ if (Object.keys(assets).length === 0) throw new Error("There are no fingerprinte
 for (const [path, expected] of Object.entries(assets)) {
   const source = Object.hasOwn(receipt.files, path) ? resolve(site, path) : resolve(archiveRoot, path);
   if (!existsSync(source) || sha256(readFileSync(source)) !== expected) throw new Error(`Retained asset is missing or changed: ${path}`);
-  const response = await globalThis.fetch(`${receipt.origin}/${path}`);
+  const response = await fetchWithTimeout(`${receipt.origin}/${path}`);
   if (response.status !== 200 || sha256(Buffer.from(await response.arrayBuffer())) !== expected) {
     throw new Error(`Production does not serve retained asset: ${path}`);
   }
@@ -78,7 +75,7 @@ writeFileSync(manifestPath, JSON.stringify({ target, slot, project: receipt.proj
 process.stdout.write(JSON.stringify({ target, slot, deploymentId, retainedAssets: Object.keys(assets).length, archiveRoot }) + "\n");
 
 async function currentProductionDeploymentId(projectName, productionBranch, accountId, token) {
-  const response = await globalThis.fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${projectName}`, {
+  const response = await fetchWithTimeout(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${projectName}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!response.ok) throw new Error(`Pages project lookup returned HTTP ${response.status}`);
@@ -89,14 +86,4 @@ async function currentProductionDeploymentId(projectName, productionBranch, acco
     throw new Error("Cannot verify the active successful Pages production deployment");
   }
   return active.id;
-}
-
-function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
-function keychain(service) {
-  if (process.platform !== "darwin") return undefined;
-  try {
-    return execFileSync("/usr/bin/security", ["find-generic-password", "-a", process.env.USER ?? "", "-s", service, "-w"], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch { return undefined; }
 }
