@@ -49,8 +49,8 @@ const CI_RUN_EXCLUSIONS: ReadonlySet<string> = new Set([
   "node --test scripts/portable-a6-cloudflare.test.mjs",
   // Publishability metadata check guards npm OIDC releases and distribution contracts in CI, outside ADR-0031 local gate.
   "pnpm check:publish",
-  // Unit tests for CI workspace sharding, OIDC npm publish, packing, and shared Cloudflare helpers.
-  "node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs scripts/pack-npm-packages.test.mjs scripts/lib/cloudflare.test.mjs",
+  // Unit tests for CI workspace sharding, OIDC npm publish, packing, shared Cloudflare helpers, and internal-term checks.
+  "node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs scripts/pack-npm-packages.test.mjs scripts/lib/cloudflare.test.mjs scripts/check-internal-terms.test.mjs",
   // Packs and restores prebuilt dist outputs across Ubuntu Node 24 jobs to avoid duplicate full builds.
   "tar -cf dist-bundle.tar packages/*/dist",
   "tar -xf dist-bundle.tar && rm -f dist-bundle.tar",
