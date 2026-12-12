@@ -21,7 +21,7 @@ const ALLOWED_TAGS = new Set(["next", "latest"]);
 export function parseArgs(argv) {
   const options = {
     dryRun: false,
-    pollAttempts: 30,
+    pollAttempts: 36,
     pollIntervalMs: 10_000,
   };
 
@@ -132,10 +132,33 @@ function defaultExecNpm(args) {
   };
 }
 
+export function buildPackumentUrl(npmName, now = Date.now()) {
+  return `https://registry.npmjs.org/${npmName}?_=${now}`;
+}
+
+async function defaultFetchPackument(npmName) {
+  const response = await globalThis.fetch(buildPackumentUrl(npmName), {
+    headers: {
+      accept: "application/json",
+      "cache-control": "no-cache",
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(`GET ${npmName} packument failed (${response.status})`);
+  }
+  return await response.json();
+}
+
 async function defaultFetchHead(url) {
   try {
     const response = await globalThis.fetch(url, {
       method: "HEAD",
+      cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });
     return response.ok;
@@ -144,53 +167,35 @@ async function defaultFetchHead(url) {
   }
 }
 
-function isNotFoundOutput(result) {
-  const combined = `${result.stdout}\n${result.stderr}`;
-  return /E404|404 Not Found|No match found for version|is not in this registry/i.test(combined);
-}
-
-function parseJsonOrNull(text) {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  try {
-    return JSON.parse(trimmed);
-  } catch {
+async function queryPublishedVersion(fetchPackument, npmName, version) {
+  const packument = await fetchPackument(npmName);
+  if (!packument || typeof packument !== "object") {
     return null;
   }
+  const hasVersion = Boolean(
+    packument.versions && typeof packument.versions === "object" && packument.versions[version],
+  );
+  return hasVersion ? version : null;
 }
 
-function queryPublishedVersion(exec, npmName, version) {
-  const result = exec(["view", `${npmName}@${version}`, "version", "--json"]);
-  if (result.status !== 0) {
-    if (isNotFoundOutput(result)) return null;
-    throw new Error(`npm view ${npmName}@${version} failed (${result.status}): ${result.stderr || result.stdout}`);
+async function checkLayerPackageReady({ fetchPackument, fetchHead, npmName, version, tag }) {
+  let packument;
+  try {
+    packument = await fetchPackument(npmName);
+  } catch {
+    return false;
   }
-  const parsed = parseJsonOrNull(result.stdout);
-  if (parsed === null) return null;
-  if (typeof parsed === "string") return parsed === version ? parsed : null;
-  if (Array.isArray(parsed)) return parsed.includes(version) ? version : null;
-  if (typeof parsed === "object" && parsed.version === version) return version;
-  return null;
-}
-
-async function checkLayerPackageReady({ exec, fetchHead, npmName, version, tag }) {
-  const tarballResult = exec(["view", `${npmName}@${version}`, "dist.tarball", "--json"]);
-  if (tarballResult.status !== 0) {
-    if (isNotFoundOutput(tarballResult)) return false;
-    throw new Error(`npm view ${npmName}@${version} dist.tarball failed: ${tarballResult.stderr || tarballResult.stdout}`);
-  }
-  const tarballUrl = parseJsonOrNull(tarballResult.stdout);
-  if (typeof tarballUrl !== "string" || !tarballUrl.startsWith("https://")) {
+  if (!packument || typeof packument !== "object") {
     return false;
   }
 
-  const tagsResult = exec(["view", npmName, "dist-tags", "--json"]);
-  if (tagsResult.status !== 0) {
-    if (isNotFoundOutput(tagsResult)) return false;
-    throw new Error(`npm view ${npmName} dist-tags failed: ${tagsResult.stderr || tagsResult.stdout}`);
-  }
-  const distTags = parseJsonOrNull(tagsResult.stdout);
+  const distTags = packument["dist-tags"];
   if (!distTags || typeof distTags !== "object" || distTags[tag] !== version) {
+    return false;
+  }
+
+  const tarballUrl = packument.versions?.[version]?.dist?.tarball;
+  if (typeof tarballUrl !== "string" || !tarballUrl.startsWith("https://")) {
     return false;
   }
 
@@ -204,7 +209,7 @@ async function waitForLayerVisibility({
   tag,
   pollAttempts,
   pollIntervalMs,
-  exec,
+  fetchPackument,
   fetchHead,
   sleep,
   log,
@@ -214,7 +219,7 @@ async function waitForLayerVisibility({
     const nextPending = [];
     for (const name of pending) {
       const npmName = `@pwa-platform/${name}`;
-      const ready = await checkLayerPackageReady({ exec, fetchHead, npmName, version, tag });
+      const ready = await checkLayerPackageReady({ fetchPackument, fetchHead, npmName, version, tag });
       if (!ready) nextPending.push(name);
     }
     if (nextPending.length === 0) {
@@ -239,9 +244,10 @@ export async function publishLayers({
   tag,
   tarballs,
   dryRun = false,
-  pollAttempts = 30,
+  pollAttempts = 36,
   pollIntervalMs = 10_000,
   exec = defaultExecNpm,
+  fetchPackument = defaultFetchPackument,
   fetchHead = defaultFetchHead,
   sleep = delay,
   log = (line) => process.stdout.write(`${line}\n`),
@@ -259,7 +265,7 @@ export async function publishLayers({
         throw new Error(`Missing tarball path for package ${name}`);
       }
       const npmName = `@pwa-platform/${name}`;
-      const existing = queryPublishedVersion(exec, npmName, version);
+      const existing = await queryPublishedVersion(fetchPackument, npmName, version);
       if (existing === version) {
         log(`[skip] ${npmName}@${version} is already published on npm.`);
         results.push({ layer: layerIndex + 1, package: npmName, status: "skipped" });
@@ -292,7 +298,7 @@ export async function publishLayers({
         tag,
         pollAttempts,
         pollIntervalMs,
-        exec,
+        fetchPackument,
         fetchHead,
         sleep,
         log,
