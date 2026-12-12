@@ -86,7 +86,7 @@ jobs:
 
       - name: Test workspace runner and npm publisher scripts
         if: matrix.node == '24'
-        run: node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs
+        run: node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs scripts/pack-npm-packages.test.mjs scripts/lib/cloudflare.test.mjs
 
       - name: Test release branch rules
         run: pnpm test:release-branch
@@ -111,6 +111,39 @@ jobs:
         # Advisories are reported but do not fail the job; handling follows docs/operations/dependency-changes.md.
         continue-on-error: true
         run: pnpm audit --ignore-registry-errors
+
+  build-linux:
+    # Build once for all Ubuntu Node 24 browser jobs to avoid redundant full-workspace compilations.
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+    name: Build Linux workspace (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js, install with frozen lockfile
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+
+      - name: Build workspace
+        run: pnpm build
+
+      - name: Archive built package dist outputs
+        run: tar -cf dist-bundle.tar packages/*/dist
+
+      - name: Upload Linux dist artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-dist-bundle
+          path: dist-bundle.tar
+          retention-days: 1
+          if-no-files-found: error
 
   windows-build:
     # Real Windows path handling is required for nested Vite assetsDir values and pnpm subprocesses.
@@ -148,6 +181,7 @@ jobs:
 
   browser-core:
     # Gating Chrome shard 1: runtime, entry-resilience, e2e apps, and tarball onboarding smoke.
+    needs: build-linux
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: Browser shard 1 — Runtime, Entry & E2E (Chrome, Node 24)
     runs-on: ubuntu-latest
@@ -165,12 +199,17 @@ jobs:
           cache: true
           require-lockfile: true
 
+      - name: Download built dist artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist-bundle
+
+      - name: Restore built dist outputs
+        run: tar -xf dist-bundle.tar && rm -f dist-bundle.tar
+
       - name: Show preinstalled Google Chrome version
         # Browser tests use this runner-provided Chrome (channel "chrome"); the workflow never downloads browsers.
         run: google-chrome --version
-
-      - name: Build workspace
-        run: pnpm build
 
       - name: Browser tests (runtime, entry & e2e shard)
         env:
@@ -192,6 +231,7 @@ jobs:
 
   browser-frameworks:
     # Gating Chrome shard 2: dedicated runner for @pwa-platform/vite browser suite.
+    needs: build-linux
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: Browser shard 2 — Vite Adapter (Chrome, Node 24)
     runs-on: ubuntu-latest
@@ -209,11 +249,16 @@ jobs:
           cache: true
           require-lockfile: true
 
+      - name: Download built dist artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist-bundle
+
+      - name: Restore built dist outputs
+        run: tar -xf dist-bundle.tar && rm -f dist-bundle.tar
+
       - name: Show preinstalled Google Chrome version
         run: google-chrome --version
-
-      - name: Build workspace
-        run: pnpm build
 
       - name: Browser tests (vite shard)
         env:
@@ -240,19 +285,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Verify both Chrome browser shards succeeded
         env:
           SHARD_CORE: ${{ needs.browser-core.result }}
           SHARD_FRAMEWORKS: ${{ needs.browser-frameworks.result }}
-        run: node scripts/check-ci-needs.mjs
+        run: node -e 'if (process.env.SHARD_CORE !== "success" || process.env.SHARD_FRAMEWORKS !== "success") { console.error("Chrome shards failed:", process.env.SHARD_CORE, process.env.SHARD_FRAMEWORKS); process.exit(1); }'
 
   browser-nuxt:
     # Private deferred package (five full Nuxt+Nitro builds); runs after merges, nightly, and on demand without blocking PRs.
+    needs: build-linux
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: Browser (Nuxt private, non-blocking)
     runs-on: ubuntu-latest
@@ -271,11 +312,16 @@ jobs:
           cache: true
           require-lockfile: true
 
+      - name: Download built dist artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist-bundle
+
+      - name: Restore built dist outputs
+        run: tar -xf dist-bundle.tar && rm -f dist-bundle.tar
+
       - name: Show preinstalled Google Chrome version
         run: google-chrome --version
-
-      - name: Build workspace
-        run: pnpm build
 
       - name: Browser tests (private Nuxt package)
         env:
@@ -294,7 +340,8 @@ jobs:
 
   edge:
     # Non-blocking (ADR-0044): the Chrome suite again in the runner's preinstalled Microsoft Edge. Not on pull requests;
-    # after merges, nightly and on demand, like the engine smoke.
+    # after merges, nightly and on demand, like the engine smoke. Excludes private deferred @pwa-platform/nuxt.
+    needs: build-linux
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: Browser (Microsoft Edge stable, non-blocking)
     runs-on: ubuntu-latest
@@ -313,13 +360,23 @@ jobs:
           cache: true
           require-lockfile: true
 
+      - name: Download built dist artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist-bundle
+
+      - name: Restore built dist outputs
+        run: tar -xf dist-bundle.tar && rm -f dist-bundle.tar
+
       - name: Show preinstalled Microsoft Edge version
         # The runner image ships Edge; the workflow never downloads browsers for this job.
         run: microsoft-edge --version
 
       - name: Browser tests in Edge
         env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
           PWA_BROWSER_CHANNEL: msedge
+          PWA_WORKSPACE_FILTERS: "@pwa-platform/browser-test-harness,@pwa-platform/engine-workbox,@pwa-platform/sw-runtime,@pwa-platform/client-runtime,@pwa-platform/push,@pwa-platform/entry-resilience,@pwa-platform/examples-browser-e2e,@pwa-platform/vite"
         run: pnpm test:browser
 
       - name: Upload Playwright traces on failure
@@ -333,6 +390,7 @@ jobs:
 
   engines:
     # Non-blocking and costly (browser downloads, real FCM): not on pull requests; after merges, nightly and on demand.
+    needs: build-linux
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: Engine smoke (Playwright WebKit and Firefox, non-blocking)
     runs-on: ubuntu-latest
@@ -352,11 +410,38 @@ jobs:
           cache: true
           require-lockfile: true
 
-      - name: Install WebKit and Firefox system dependencies
+      - name: Download built dist artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist-bundle
+
+      - name: Restore built dist outputs
+        run: tar -xf dist-bundle.tar && rm -f dist-bundle.tar
+
+      - name: Read Playwright version
+        id: pw-ver
+        run: echo "version=$(node -p "require('./packages/sw-runtime/node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright WebKit and Firefox browsers
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-engines-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-ver.outputs.version }}
+
+      - name: Install WebKit, Firefox, and system dependencies
         # The only approved browser download source is Playwright's own CDN for the pinned version (ADR-0042).
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm --filter @pwa-platform/sw-runtime exec playwright install --with-deps webkit firefox
 
+      - name: Install WebKit and Firefox system dependencies on cache hit
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --filter @pwa-platform/sw-runtime exec playwright install-deps webkit firefox
+
       - name: Engine smoke
+        env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
+          PWA_SKIP_PLAYWRIGHT_INSTALL: "1"
         run: pnpm test:browser:engines
 
       - name: Upload Playwright traces on failure
@@ -372,6 +457,7 @@ jobs:
 
   network:
     # Non-blocking and costly (browser downloads, real FCM): not on pull requests; after merges, nightly and on demand.
+    needs: build-linux
     if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     name: Push network suite (real FCM delivery, non-blocking)
     runs-on: ubuntu-latest
@@ -391,5 +477,24 @@ jobs:
           cache: true
           require-lockfile: true
 
+      - name: Download built dist artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist-bundle
+
+      - name: Restore built dist outputs
+        run: tar -xf dist-bundle.tar && rm -f dist-bundle.tar
+
       - name: Push network suite
+        env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
         run: pnpm test:browser:network
+
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-traces-network
+          path: packages/*/test-results/
+          if-no-files-found: ignore
+          retention-days: 14

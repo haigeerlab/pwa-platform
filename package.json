@@ -31,6 +31,7 @@
     "test:browser": "node scripts/run-workspace.mjs test:browser",
     "test:onboarding-smoke": "pnpm --filter @pwa-platform/examples-browser-e2e exec playwright test --config onboarding-smoke/playwright.config.ts",
     "test:browser:engines": "node scripts/run-workspace.mjs test:browser:engines",
+    "playwright:install:engines": "pnpm --filter @pwa-platform/sw-runtime exec playwright install webkit firefox",
     "test:browser:real": "node scripts/run-workspace.mjs test:browser:real",
     "test:browser:android": "node scripts/run-workspace.mjs test:browser:android",
     "test:browser:ios": "node scripts/run-workspace.mjs test:browser:ios",
