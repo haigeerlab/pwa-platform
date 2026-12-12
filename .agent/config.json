@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "artifactLanguage": "zh-CN",
+  "takeover": {
+    "preset": "autopilot",
+    "release": "human"
+  },
+  "workflow": "strict"
+}
