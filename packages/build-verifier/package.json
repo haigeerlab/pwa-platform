@@ -3,6 +3,11 @@
   "version": "0.4.3",
   "description": "Verify PWA Platform build and deployment facts.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haigeerlab/pwa-platform.git",
+    "directory": "packages/build-verifier"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {

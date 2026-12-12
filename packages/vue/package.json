@@ -3,6 +3,11 @@
   "version": "0.4.3",
   "description": "Vue 3 binding for PWA Platform.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haigeerlab/pwa-platform.git",
+    "directory": "packages/vue"
+  },
   "type": "module",
   "sideEffects": ["./dist/update-notice.css"],
   "exports": {

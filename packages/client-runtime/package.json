@@ -3,6 +3,11 @@
   "version": "0.4.3",
   "description": "Browser registration and update lifecycle for PWA Platform.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haigeerlab/pwa-platform.git",
+    "directory": "packages/client-runtime"
+  },
   "type": "module",
   "exports": {
     ".": {

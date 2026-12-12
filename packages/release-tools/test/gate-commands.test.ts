@@ -47,6 +47,12 @@ const CI_RUN_EXCLUSIONS: ReadonlySet<string> = new Set([
   // Release branch naming is checked in CI, but it does not change the package release gate.
   "pnpm test:release-branch",
   "node --test scripts/portable-a6-cloudflare.test.mjs",
+  // Publishability metadata check guards npm OIDC releases and distribution contracts in CI, outside ADR-0031 local gate.
+  "pnpm check:publish",
+  // Unit tests for CI workspace sharding and OIDC npm publish helper scripts.
+  "node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs",
+  // Ruleset aggregator verifying both parallel Chrome browser shards succeeded.
+  "node scripts/check-ci-needs.mjs",
   // Windows compatibility checks exercise platform-specific paths and process launch, outside the release gate.
   "pnpm --filter @pwa-platform/vite test",
   "pnpm --filter @pwa-platform/entry-resilience test",

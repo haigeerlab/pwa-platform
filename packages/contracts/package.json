@@ -3,6 +3,11 @@
   "version": "0.4.3",
   "description": "Validated identity, policy, and plan contracts for PWA Platform.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haigeerlab/pwa-platform.git",
+    "directory": "packages/contracts"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {

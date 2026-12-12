@@ -12,6 +12,7 @@
 //
 // The harness's own `fixtureServer` fixture is not used here: it closes its server when the test ends, and closing
 // an already closed server fails, so a test that takes an origin down mid-way has to own that server itself.
+import { rmSync } from "node:fs";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -96,10 +97,93 @@ export type Sites = {
 
 const APP_ROOT = fileURLToPath(new URL("./fixture-app/", import.meta.url));
 
+type BuiltFixture = {
+  readonly v1: string;
+  readonly recovery: string;
+  readonly alternate: string;
+};
+
+const buildCache = new Map<string, Promise<BuiltFixture>>();
+const cacheRoots = new Set<string>();
+let cleanupRegistered = false;
+
+function registerCacheCleanup(rootDir: string): void {
+  cacheRoots.add(rootDir);
+  if (cleanupRegistered) return;
+  cleanupRegistered = true;
+  process.once("exit", () => {
+    for (const dir of cacheRoots) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Ignore best-effort temp cleanup errors on process exit.
+      }
+    }
+  });
+}
+
+function fixtureCacheKey(options: StartSitesOptions): string {
+  const sortedMessages = options.messages
+    ? Object.entries(options.messages).sort(([a], [b]) => a.localeCompare(b))
+    : null;
+  return JSON.stringify({
+    css: options.css ?? null,
+    locale: options.locale ?? null,
+    messages: sortedMessages,
+  });
+}
+
+function getBuiltFixture(options: StartSitesOptions): Promise<BuiltFixture> {
+  const key = fixtureCacheKey(options);
+  const cached = buildCache.get(key);
+  if (cached) return cached;
+
+  const building = (async (): Promise<BuiltFixture> => {
+    const rootDir = await mkdtemp(join(tmpdir(), "pwa-entry-build-cache-"));
+    registerCacheCleanup(rootDir);
+    const v1 = join(rootDir, "primary-v1");
+    const recovery = join(rootDir, "primary-recovery");
+    const alternate = join(rootDir, "alternate");
+    await mkdir(v1, { recursive: true });
+    await mkdir(recovery, { recursive: true });
+    await mkdir(alternate, { recursive: true });
+
+    await build({
+      root: APP_ROOT,
+      base: SHELL_URL,
+      configFile: false,
+      envDir: false,
+      logLevel: "silent",
+      build: { outDir: join(v1, "app"), emptyOutDir: true, minify: false },
+      plugins: [
+        pwa({ identity: IDENTITY, policy: POLICY, install: INSTALL, topology: { kind: "standalone-origin" } }),
+        pwaEntryResilience({
+          identity: IDENTITY,
+          maxValidityDays: 30,
+          ...(options.css !== undefined ? { css: options.css } : {}),
+          ...(options.locale !== undefined ? { locale: options.locale } : {}),
+          ...(options.messages !== undefined ? { messages: options.messages } : {}),
+        }),
+      ],
+    });
+    await cp(join(v1, "app"), join(recovery, "app"), { recursive: true });
+    await cp(join(recovery, "app", "pwa-recovery-worker.js"), join(recovery, "app", "sw.js"));
+
+    await mkdir(join(alternate, "app"), { recursive: true });
+    await writeFile(join(alternate, "app", "index.html"), "<!doctype html><h1 id=\"alternate\">alternate</h1>");
+    return { v1, recovery, alternate };
+  })().catch((error) => {
+    buildCache.delete(key);
+    throw error;
+  });
+
+  buildCache.set(key, building);
+  return building;
+}
+
 /**
- * Starts the primary and alternate servers, then builds the fixture app into the primary's version directories
- * with both `pwa()` and `pwaEntryResilience()` mounted. Mirrors the module header's "servers first, build second"
- * approach for the same reason: the servers' ports are assigned by the operating system.
+ * Starts the primary and alternate servers, then copies the built fixture app (cached per Vite plugin option tuple)
+ * into fresh per-test version directories so each test still runs with isolated servers, ports, and origins.
  */
 export async function startSites(options: StartSitesOptions = {}): Promise<Sites> {
   const workspace = await mkdtemp(join(tmpdir(), "pwa-entry-sites-"));
@@ -125,29 +209,12 @@ export async function startSites(options: StartSitesOptions = {}): Promise<Sites
   };
 
   try {
-    await build({
-      root: APP_ROOT,
-      base: SHELL_URL,
-      configFile: false,
-      envDir: false,
-      logLevel: "silent",
-      build: { outDir: join(directories.v1, "app"), emptyOutDir: true, minify: false },
-      plugins: [
-        pwa({ identity: IDENTITY, policy: POLICY, install: INSTALL, topology: { kind: "standalone-origin" } }),
-        pwaEntryResilience({
-          identity: IDENTITY,
-          maxValidityDays: 30,
-          ...(options.css !== undefined ? { css: options.css } : {}),
-          ...(options.locale !== undefined ? { locale: options.locale } : {}),
-          ...(options.messages !== undefined ? { messages: options.messages } : {}),
-        }),
-      ],
-    });
-    await cp(join(directories.v1, "app"), join(directories.recovery, "app"), { recursive: true });
-    await cp(join(directories.recovery, "app", "pwa-recovery-worker.js"), join(directories.recovery, "app", "sw.js"));
-
-    await mkdir(join(directories.alternate, "app"), { recursive: true });
-    await writeFile(join(directories.alternate, "app", "index.html"), "<!doctype html><h1 id=\"alternate\">alternate</h1>");
+    const built = await getBuiltFixture(options);
+    await Promise.all([
+      cp(built.v1, directories.v1, { recursive: true }),
+      cp(built.recovery, directories.recovery, { recursive: true }),
+      cp(built.alternate, directories.alternate, { recursive: true }),
+    ]);
   } catch (error) {
     await Promise.all([primary, alternate].map(close));
     await rm(workspace, { recursive: true, force: true });

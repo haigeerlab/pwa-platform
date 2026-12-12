@@ -3,6 +3,11 @@
   "version": "0.4.3",
   "description": "Service worker and recovery runtime for PWA Platform.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haigeerlab/pwa-platform.git",
+    "directory": "packages/sw-runtime"
+  },
   "type": "module",
   "exports": {
     ".": {
