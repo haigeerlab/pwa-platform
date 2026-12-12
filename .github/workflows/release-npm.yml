@@ -42,13 +42,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate release inputs and workspace version alignment
+      - name: Validate release inputs
         env:
           TARGET_VERSION: ${{ inputs.version }}
           DIST_TAG: ${{ inputs.dist_tag }}
         run: |
           node -e '
-            const fs = require("node:fs");
             const version = process.env.TARGET_VERSION ?? "";
             const tag = process.env.DIST_TAG ?? "";
             if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/.test(version)) {
@@ -59,10 +58,6 @@ jobs:
             }
             if (version.includes("-") && tag === "latest") {
               throw new Error(`Prerelease version ${version} cannot target dist-tag latest`);
-            }
-            const contracts = JSON.parse(fs.readFileSync("packages/contracts/package.json", "utf8"));
-            if (contracts.version !== version) {
-              throw new Error(`Workspace packages/contracts version is ${contracts.version}, expected ${version}`);
             }
           '
 
@@ -79,38 +74,19 @@ jobs:
       - name: Verify publishable metadata, exports, and repository fields
         run: pnpm check:publish
 
-      - name: Run offline tarball onboarding smoke
-        run: pnpm test:onboarding-smoke
+      - name: Check the supported browser floor
+        run: pnpm check:browser-floor
 
       - name: Pack 10 public packages and generate SHA-256 manifest
         env:
           TARGET_VERSION: ${{ inputs.version }}
           COMMIT_SHA: ${{ github.sha }}
-        run: |
-          rm -rf release-tarballs
-          mkdir -p release-tarballs
-          for name in contracts core engine-workbox build-verifier sw-runtime client-runtime vite entry-resilience vue react; do
-            pnpm --filter "@pwa-platform/$name" pack --pack-destination release-tarballs
-          done
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const { createHash } = require("node:crypto");
-            const version = process.env.TARGET_VERSION;
-            const commitSha = process.env.COMMIT_SHA;
-            const names = ["contracts", "core", "engine-workbox", "build-verifier", "sw-runtime", "client-runtime", "vite", "entry-resilience", "vue", "react"];
-            const packages = names.map((name) => {
-              const filename = `pwa-platform-${name}-${version}.tgz`;
-              const fullPath = path.join("release-tarballs", filename);
-              if (!fs.existsSync(fullPath)) {
-                throw new Error(`Expected packed tarball not found: ${fullPath}`);
-              }
-              const sha256 = createHash("sha256").update(fs.readFileSync(fullPath)).digest("hex");
-              return { name, npmName: `@pwa-platform/${name}`, filename, sha256 };
-            });
-            fs.writeFileSync("release-tarballs/manifest.json", JSON.stringify({ version, commitSha, packages }, null, 2));
-          '
-          ls -lh release-tarballs
+        run: node scripts/pack-npm-packages.mjs --version "$TARGET_VERSION" --commit-sha "$COMMIT_SHA" --out-dir release-tarballs
+
+      - name: Run offline tarball onboarding smoke on packed tarballs
+        env:
+          PWA_PREPACKED_TARBALL_DIR: release-tarballs
+        run: pnpm test:onboarding-smoke
 
       - name: Upload packed tarballs artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -120,8 +96,41 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  dry-run:
+    needs: prepare-and-pack
+    if: inputs.dry_run == true
+    name: Dry-run validate 10 packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Download verified tarballs artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-tarballs
+          path: release-tarballs
+
+      - name: Dry-run validate all 10 packages
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ inputs.dist_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: node scripts/publish-npm-packages.mjs --version "$TARGET_VERSION" --tag "$DIST_TAG" --tarball-dir release-tarballs --expected-commit-sha "$COMMIT_SHA" --dry-run
+
   publish:
     needs: prepare-and-pack
+    if: inputs.dry_run == false
     name: Publish 10 packages via OIDC (6-layer order)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -141,18 +150,14 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Upgrade npm CLI to latest for OIDC and provenance support
+      - name: Ensure npm >= 11.5.1 for OIDC and provenance support
         run: |
-          npm install -g npm@latest
-          node -e '
-            const { execFileSync } = require("node:child_process");
-            const ver = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
-            const [major, minor, patch] = ver.split(".").map(Number);
-            console.log(`npm CLI version: ${ver}`);
-            if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && (patch ?? 0) < 1)))) {
-              throw new Error(`npm >= 11.5.1 required for OIDC publishing, got ${ver}`);
-            }
-          '
+          set -euo pipefail
+          current="$(npm --version)"
+          if ! node -e 'const [M,m,p]=process.argv[1].split(".").map(Number); process.exit((M>11||(M===11&&(m>5||(m===5&&(p||0)>=1))))?0:1)' "$current"; then
+            npm install -g npm@11.21.0 --ignore-scripts
+          fi
+          npm --version
 
       - name: Download verified tarballs artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -164,10 +169,5 @@ jobs:
         env:
           TARGET_VERSION: ${{ inputs.version }}
           DIST_TAG: ${{ inputs.dist_tag }}
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          ARGS=(--version "$TARGET_VERSION" --tag "$DIST_TAG" --tarball-dir release-tarballs)
-          if [ "$DRY_RUN" = "true" ]; then
-            ARGS+=(--dry-run)
-          fi
-          node scripts/publish-npm-packages.mjs "${ARGS[@]}"
+          COMMIT_SHA: ${{ github.sha }}
+        run: node scripts/publish-npm-packages.mjs --version "$TARGET_VERSION" --tag "$DIST_TAG" --tarball-dir release-tarballs --expected-commit-sha "$COMMIT_SHA"

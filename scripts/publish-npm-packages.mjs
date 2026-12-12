@@ -1,28 +1,23 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { ALL_PUBLIC_PACKAGES, PACKAGE_LAYERS } from "./public-packages.mjs";
 
-export const PACKAGE_LAYERS = [
-  ["contracts"],
-  ["core", "engine-workbox", "build-verifier"],
-  ["sw-runtime"],
-  ["client-runtime"],
-  ["vite"],
-  ["entry-resilience", "vue", "react"],
-];
-
-export const ALL_PUBLIC_PACKAGES = PACKAGE_LAYERS.flat();
+export { ALL_PUBLIC_PACKAGES, PACKAGE_LAYERS };
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/;
 const ALLOWED_TAGS = new Set(["next", "latest"]);
+const DEFAULT_NPM_TIMEOUT_MS = 120_000;
+const DEFAULT_DEADLINE_MS = 24 * 60 * 1000;
 
 export function parseArgs(argv) {
   const options = {
     dryRun: false,
     pollAttempts: 36,
     pollIntervalMs: 10_000,
+    deadlineMs: DEFAULT_DEADLINE_MS,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -35,10 +30,14 @@ export function parseArgs(argv) {
       options.tag = argv[++index];
     } else if (arg === "--tarball-dir") {
       options.tarballDir = argv[++index];
+    } else if (arg === "--expected-commit-sha") {
+      options.expectedCommitSha = argv[++index];
     } else if (arg === "--poll-attempts") {
       options.pollAttempts = Number(argv[++index]);
     } else if (arg === "--poll-interval-ms") {
       options.pollIntervalMs = Number(argv[++index]);
+    } else if (arg === "--deadline-ms") {
+      options.deadlineMs = Number(argv[++index]);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -62,11 +61,24 @@ export function parseArgs(argv) {
   if (!Number.isInteger(options.pollIntervalMs) || options.pollIntervalMs < 0) {
     throw new Error(`Invalid --poll-interval-ms: ${options.pollIntervalMs}`);
   }
+  if (!Number.isInteger(options.deadlineMs) || options.deadlineMs < 1) {
+    throw new Error(`Invalid --deadline-ms: ${options.deadlineMs}`);
+  }
 
   return options;
 }
 
-export function verifyManifestChecksums({ tarballDir, version }) {
+function defaultInspectTarball(filePath) {
+  const raw = execFileSync("tar", ["-xOzf", filePath, "package/package.json"], { encoding: "utf8" });
+  return JSON.parse(raw);
+}
+
+export function verifyManifestChecksums({
+  tarballDir,
+  version,
+  expectedCommitSha,
+  inspectTarball = defaultInspectTarball,
+}) {
   const manifestPath = resolve(tarballDir, "manifest.json");
   if (!existsSync(manifestPath)) {
     throw new Error(`Missing release manifest: ${manifestPath}`);
@@ -74,6 +86,9 @@ export function verifyManifestChecksums({ tarballDir, version }) {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   if (manifest.version !== version) {
     throw new Error(`Manifest version ${manifest.version} does not match expected ${version}`);
+  }
+  if (expectedCommitSha && manifest.commitSha !== expectedCommitSha) {
+    throw new Error(`Manifest commitSha ${manifest.commitSha} does not match expected ${expectedCommitSha}`);
   }
   if (!Array.isArray(manifest.packages)) {
     throw new Error("Manifest packages must be an array");
@@ -88,6 +103,9 @@ export function verifyManifestChecksums({ tarballDir, version }) {
       !/^[a-f0-9]{64}$/.test(entry.sha256 ?? "")
     ) {
       throw new Error(`Malformed manifest package entry: ${JSON.stringify(entry)}`);
+    }
+    if (entry.npmName && entry.npmName !== `@pwa-platform/${entry.name}`) {
+      throw new Error(`Manifest npmName mismatch for ${entry.name}: ${entry.npmName}`);
     }
     if (byName.has(entry.name)) {
       throw new Error(`Duplicate manifest package entry: ${entry.name}`);
@@ -109,6 +127,13 @@ export function verifyManifestChecksums({ tarballDir, version }) {
     if (actualSha !== entry.sha256) {
       throw new Error(`SHA-256 mismatch for ${entry.filename}: expected ${entry.sha256}, got ${actualSha}`);
     }
+    const pkgMeta = inspectTarball(filePath);
+    const expectedNpmName = `@pwa-platform/${name}`;
+    if (pkgMeta?.name !== expectedNpmName || pkgMeta?.version !== version) {
+      throw new Error(
+        `Tarball ${entry.filename} contains ${pkgMeta?.name}@${pkgMeta?.version}, expected ${expectedNpmName}@${version}`,
+      );
+    }
     tarballs.set(name, filePath);
   }
   if (byName.size !== ALL_PUBLIC_PACKAGES.length) {
@@ -121,7 +146,7 @@ function defaultExecNpm(args) {
   const cleanEnv = { ...process.env };
   delete cleanEnv.NODE_AUTH_TOKEN;
   delete cleanEnv.NPM_TOKEN;
-  const result = spawnSync("npm", args, { encoding: "utf8", env: cleanEnv });
+  const result = spawnSync("npm", args, { encoding: "utf8", env: cleanEnv, timeout: DEFAULT_NPM_TIMEOUT_MS });
   if (result.error) {
     throw result.error;
   }
@@ -204,34 +229,46 @@ async function checkLayerPackageReady({ fetchPackument, fetchHead, npmName, vers
 
 async function waitForLayerVisibility({
   layerIndex,
-  publishedPackages,
+  packagesToVerify,
   version,
   tag,
   pollAttempts,
   pollIntervalMs,
+  deadlineAt,
+  now,
   fetchPackument,
   fetchHead,
   sleep,
   log,
 }) {
-  let pending = [...publishedPackages];
+  let pending = [...packagesToVerify];
   for (let attempt = 1; attempt <= pollAttempts; attempt += 1) {
-    const nextPending = [];
-    for (const name of pending) {
-      const npmName = `@pwa-platform/${name}`;
-      const ready = await checkLayerPackageReady({ fetchPackument, fetchHead, npmName, version, tag });
-      if (!ready) nextPending.push(name);
-    }
+    const checks = await Promise.all(
+      pending.map(async (name) => ({
+        name,
+        ready: await checkLayerPackageReady({
+          fetchPackument,
+          fetchHead,
+          npmName: `@pwa-platform/${name}`,
+          version,
+          tag,
+        }),
+      })),
+    );
+    const nextPending = checks.filter((entry) => !entry.ready).map((entry) => entry.name);
     if (nextPending.length === 0) {
-      log(`Layer ${layerIndex + 1} visible on registry (attempt ${attempt}/${pollAttempts}): ${publishedPackages.join(", ")}`);
+      log(`Layer ${layerIndex + 1} visible on registry (attempt ${attempt}/${pollAttempts}): ${packagesToVerify.join(", ")}`);
       return;
     }
     pending = nextPending;
     if (attempt < pollAttempts) {
+      const remainingMs = deadlineAt - now();
+      if (remainingMs <= 0) break;
+      const waitMs = Math.min(pollIntervalMs, remainingMs);
       log(
         `Waiting for Layer ${layerIndex + 1} registry visibility (${attempt}/${pollAttempts}): ${pending.join(", ")}`,
       );
-      await sleep(pollIntervalMs);
+      await sleep(waitMs);
     }
   }
   throw new Error(
@@ -246,17 +283,20 @@ export async function publishLayers({
   dryRun = false,
   pollAttempts = 36,
   pollIntervalMs = 10_000,
+  deadlineMs = DEFAULT_DEADLINE_MS,
+  now = Date.now,
   exec = defaultExecNpm,
   fetchPackument = defaultFetchPackument,
   fetchHead = defaultFetchHead,
   sleep = delay,
   log = (line) => process.stdout.write(`${line}\n`),
+  resultsOut = [],
 }) {
-  const results = [];
+  const deadlineAt = now() + deadlineMs;
 
   for (let layerIndex = 0; layerIndex < PACKAGE_LAYERS.length; layerIndex += 1) {
     const layer = PACKAGE_LAYERS[layerIndex];
-    const publishedInLayer = [];
+    const verifyInLayer = [];
     log(`--- Layer ${layerIndex + 1}/${PACKAGE_LAYERS.length}: ${layer.join(", ")} ---`);
 
     for (const name of layer) {
@@ -265,11 +305,17 @@ export async function publishLayers({
         throw new Error(`Missing tarball path for package ${name}`);
       }
       const npmName = `@pwa-platform/${name}`;
-      const existing = await queryPublishedVersion(fetchPackument, npmName, version);
-      if (existing === version) {
-        log(`[skip] ${npmName}@${version} is already published on npm.`);
-        results.push({ layer: layerIndex + 1, package: npmName, status: "skipped" });
-        continue;
+      if (!dryRun) {
+        if (now() >= deadlineAt) {
+          throw new Error(`Publish deadline exceeded before publishing ${npmName}@${version}`);
+        }
+        const existing = await queryPublishedVersion(fetchPackument, npmName, version);
+        if (existing === version) {
+          log(`[skip] ${npmName}@${version} is already published on npm; verifying layer visibility.`);
+          resultsOut.push({ layer: layerIndex + 1, package: npmName, status: "skipped" });
+          verifyInLayer.push(name);
+          continue;
+        }
       }
 
       const publishArgs = ["publish", tarballPath, "--access", "public", "--tag", tag];
@@ -283,21 +329,23 @@ export async function publishLayers({
       const publishResult = exec(publishArgs);
       if (publishResult.status !== 0) {
         throw new Error(
-          `Failed publishing ${npmName}@${version} (completed: ${results.map((r) => `${r.package}:${r.status}`).join(", ") || "none"}): ${publishResult.stderr || publishResult.stdout}`,
+          `Failed publishing ${npmName}@${version} (completed: ${resultsOut.map((r) => `${r.package}:${r.status}`).join(", ") || "none"}): ${publishResult.stderr || publishResult.stdout}`,
         );
       }
-      results.push({ layer: layerIndex + 1, package: npmName, status: dryRun ? "dry-run" : "published" });
-      publishedInLayer.push(name);
+      resultsOut.push({ layer: layerIndex + 1, package: npmName, status: dryRun ? "dry-run" : "published" });
+      verifyInLayer.push(name);
     }
 
-    if (!dryRun && publishedInLayer.length > 0) {
+    if (!dryRun && verifyInLayer.length > 0) {
       await waitForLayerVisibility({
         layerIndex,
-        publishedPackages: publishedInLayer,
+        packagesToVerify: verifyInLayer,
         version,
         tag,
         pollAttempts,
         pollIntervalMs,
+        deadlineAt,
+        now,
         fetchPackument,
         fetchHead,
         sleep,
@@ -306,7 +354,7 @@ export async function publishLayers({
     }
   }
 
-  return results;
+  return resultsOut;
 }
 
 function writeSummary(results, { version, tag, dryRun }) {
@@ -329,16 +377,23 @@ async function main() {
   const tarballs = verifyManifestChecksums({
     tarballDir: options.tarballDir,
     version: options.version,
+    expectedCommitSha: options.expectedCommitSha,
   });
-  const results = await publishLayers({
-    version: options.version,
-    tag: options.tag,
-    tarballs,
-    dryRun: options.dryRun,
-    pollAttempts: options.pollAttempts,
-    pollIntervalMs: options.pollIntervalMs,
-  });
-  writeSummary(results, options);
+  const results = [];
+  try {
+    await publishLayers({
+      version: options.version,
+      tag: options.tag,
+      tarballs,
+      dryRun: options.dryRun,
+      pollAttempts: options.pollAttempts,
+      pollIntervalMs: options.pollIntervalMs,
+      deadlineMs: options.deadlineMs,
+      resultsOut: results,
+    });
+  } finally {
+    if (results.length > 0) writeSummary(results, options);
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

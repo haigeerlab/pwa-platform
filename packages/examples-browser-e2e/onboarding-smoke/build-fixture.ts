@@ -14,7 +14,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -34,16 +34,34 @@ const PACKAGE_NAMES = [
   "react",
 ] as const;
 
-// Pinned to the exact versions already resolved in the root pnpm-lock.yaml (`react@19.3.0`, `react-dom@19.3.0`,
-// `vite@8.3.0`), so `pnpm install --offline` below can satisfy them from the pnpm store the root install populated
-// without reaching the network.
-const PINNED_DEPENDENCY_VERSIONS: Readonly<Record<string, string>> = {
-  react: "19.3.0",
-  "react-dom": "19.3.0",
-};
-const PINNED_DEV_DEPENDENCY_VERSIONS: Readonly<Record<string, string>> = {
-  vite: "8.3.0",
-};
+async function readExamplePinnedVersions(): Promise<{
+  readonly dependencies: Readonly<Record<string, string>>;
+  readonly devDependencies: Readonly<Record<string, string>>;
+}> {
+  const raw = await readFile(join(ROOT, "packages", "examples-browser-e2e", "package.json"), "utf8");
+  const pkg = JSON.parse(raw) as { readonly devDependencies?: Readonly<Record<string, string>> };
+  const deps = pkg.devDependencies ?? {};
+  const requireVersion = (name: string): string => {
+    const version = deps[name];
+    if (!version) throw new Error(`Missing devDependency ${name} in packages/examples-browser-e2e/package.json`);
+    return version;
+  };
+  return {
+    dependencies: {
+      react: requireVersion("react"),
+      "react-dom": requireVersion("react-dom"),
+    },
+    devDependencies: {
+      vite: requireVersion("vite"),
+    },
+  };
+}
+
+async function readRootPackageManager(): Promise<string | undefined> {
+  const raw = await readFile(join(ROOT, "package.json"), "utf8");
+  const pkg = JSON.parse(raw) as { readonly packageManager?: unknown };
+  return typeof pkg.packageManager === "string" && pkg.packageManager.length > 0 ? pkg.packageManager : undefined;
+}
 
 export type OnboardingFixture = {
   /** The consumer project's production build output; serve this to exercise the fixture in a browser. */
@@ -86,15 +104,25 @@ export async function buildOnboardingFixture(): Promise<OnboardingFixture> {
   const appDir = join(workDir, "app");
   await mkdir(tarballDir, { recursive: true });
 
+  const prepackedDir = process.env.PWA_PREPACKED_TARBALL_DIR
+    ? resolve(ROOT, process.env.PWA_PREPACKED_TARBALL_DIR)
+    : undefined;
   const tarballs: Record<string, string> = {};
   for (const name of PACKAGE_NAMES) {
     const meta = await readPackageMetadata(name);
-    packWorkspacePackage(name, tarballDir);
-    tarballs[meta.name] = tarballFileName(meta.name, meta.version);
+    const filename = tarballFileName(meta.name, meta.version);
+    if (prepackedDir) {
+      await copyFile(join(prepackedDir, filename), join(tarballDir, filename));
+    } else {
+      packWorkspacePackage(name, tarballDir);
+    }
+    tarballs[meta.name] = filename;
   }
 
+  const pinned = await readExamplePinnedVersions();
+  const packageManager = await readRootPackageManager();
   await cp(TEMPLATE_DIR, appDir, { recursive: true });
-  await writeFile(join(appDir, "package.json"), `${JSON.stringify(consumerPackageJson(tarballs), null, 2)}\n`, "utf8");
+  await writeFile(join(appDir, "package.json"), `${JSON.stringify(consumerPackageJson(tarballs, pinned, packageManager), null, 2)}\n`, "utf8");
   await writeFile(join(appDir, "pnpm-workspace.yaml"), consumerWorkspaceYaml(tarballs, await readRootAllowBuilds()), "utf8");
 
   // Start from the root lockfile so pnpm prefers the versions it already resolved for the whole dependency closure,
@@ -117,8 +145,15 @@ export async function buildOnboardingFixture(): Promise<OnboardingFixture> {
   };
 }
 
-function consumerPackageJson(tarballs: Readonly<Record<string, string>>): unknown {
-  const dependencies: Record<string, string> = { ...PINNED_DEPENDENCY_VERSIONS };
+function consumerPackageJson(
+  tarballs: Readonly<Record<string, string>>,
+  pinned: {
+    readonly dependencies: Readonly<Record<string, string>>;
+    readonly devDependencies: Readonly<Record<string, string>>;
+  },
+  packageManager?: string,
+): unknown {
+  const dependencies: Record<string, string> = { ...pinned.dependencies };
   for (const [pkgName, fileName] of Object.entries(tarballs)) {
     dependencies[pkgName] = `file:../tarballs/${fileName}`;
   }
@@ -127,8 +162,10 @@ function consumerPackageJson(tarballs: Readonly<Record<string, string>>): unknow
     private: true,
     version: "0.0.0",
     type: "module",
+    // Keep Corepack on the exact same pnpm major version that populated the root offline store/metadata cache.
+    ...(packageManager ? { packageManager } : {}),
     dependencies,
-    devDependencies: { ...PINNED_DEV_DEPENDENCY_VERSIONS },
+    devDependencies: { ...pinned.devDependencies },
   };
 }
 
