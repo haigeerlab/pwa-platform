@@ -21,7 +21,7 @@ export function readBaseline(queries) {
  */
 export function baselineTargets(queries) {
   const seen = new Set();
-  return readBaseline(queries).map((entry) => {
+  const targets = readBaseline(queries).map((entry) => {
     const [name, versions] = entry.split(' ');
     const target = TARGET_NAMES[name];
     if (target === undefined) throw new Error(`Unsupported browser in the baseline: ${entry}`);
@@ -29,6 +29,12 @@ export function baselineTargets(queries) {
     seen.add(name);
     return `${target}${versions.split('-')[0]}`;
   });
+  for (const required of Object.keys(TARGET_NAMES)) {
+    if (!seen.has(required)) {
+      throw new Error(`The baseline is missing a required supported browser: ${required}`);
+    }
+  }
+  return targets;
 }
 
 /**

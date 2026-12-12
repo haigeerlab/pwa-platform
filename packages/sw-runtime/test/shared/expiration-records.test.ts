@@ -36,7 +36,26 @@ describe("deleteExpirationRecords", () => {
 
     await deleteExpirationRecords(() => true);
 
-    expect(open).toHaveBeenCalledWith("workbox-expiration", 1);
+    expect(open).toHaveBeenCalledWith("workbox-expiration");
+    expect(db.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens an upgraded version-2 workbox-expiration database without triggering VersionError", async () => {
+    const objectStoreNames = { contains: () => false };
+    const db = { objectStoreNames, close: vi.fn() };
+    const open = vi.fn(() => {
+      const request = { result: db, onsuccess: null as (() => void) | null } as unknown as IDBOpenDBRequest;
+      queueMicrotask(() => request.onsuccess?.(new Event("success") as never));
+      return request;
+    });
+    vi.stubGlobal("indexedDB", {
+      databases: vi.fn(async () => [{ name: "workbox-expiration", version: 2 }]),
+      open,
+    });
+
+    await deleteExpirationRecords(() => true);
+
+    expect(open).toHaveBeenCalledWith("workbox-expiration");
     expect(db.close).toHaveBeenCalledTimes(1);
   });
 

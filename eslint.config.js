@@ -1,5 +1,6 @@
 import eslint from "@eslint/js";
 import compat from "eslint-plugin-compat";
+import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 import { BROWSER_SOURCE, BUILD_TIME_SOURCE, RESTRICTED_PROPERTIES, RESTRICTED_SYNTAX } from "./scripts/browser-baseline.mjs";
 
@@ -7,7 +8,7 @@ import { BROWSER_SOURCE, BUILD_TIME_SOURCE, RESTRICTED_PROPERTIES, RESTRICTED_SY
 const browserSource = Object.entries(BROWSER_SOURCE).flatMap(([name, dirs]) => dirs.map((dir) => `packages/${name}/${dir}/**/*.ts`));
 const buildTimeSource = Object.entries(BUILD_TIME_SOURCE).flatMap(([name, dirs]) => dirs.map((dir) => `packages/${name}/${dir}/**`));
 
-export default tseslint.config(
+export default defineConfig(
   {
     ignores: ["**/dist/**", "**/coverage/**", "**/node_modules/**", "**/browser-build/**", "build/cloudflare/**", "**/.nuxt/**", "**/.output/**", "website/.vitepress/cache/**"],
   },

@@ -72,10 +72,27 @@ test('creates a local branch at fetched origin/main and refuses dirty or occupie
     run('git', ['push', 'origin', 'main'], work);
     const alignedMain = run('git', ['rev-parse', 'origin/main'], work);
 
+    // Malformed SKILL.md must fail BEFORE creating or switching to the release branch.
+    writeFileSync(join(work, 'packages/vite/skills/pwa-onboarding/SKILL.md'), 'broken-skill-without-metadata\n');
+    run('git', ['add', '.'], work);
+    run('git', ['commit', '-m', 'Break skill header'], work);
+    run('git', ['push', 'origin', 'main'], work);
+    const badSkill = spawnSync(process.execPath, [script, 'npm', '--version', '0.3.1', '--create'], { cwd: work, encoding: 'utf8' });
+    assert.notEqual(badSkill.status, 0);
+    assert.match(badSkill.stderr, /missing metadata\.version/);
+    assert.equal(run('git', ['branch', '--show-current'], work), 'main');
+    assert.notEqual(spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/heads/release/npm-0.3.1'], { cwd: work }).status, 0);
+    writeFileSync(join(work, 'packages/vite/skills/pwa-onboarding/SKILL.md'), '---\nmetadata:\n  version: "0.3.0"\n---\n');
+    run('git', ['add', '.'], work);
+    run('git', ['commit', '-m', 'Restore skill header'], work);
+    run('git', ['push', 'origin', 'main'], work);
+    const restoredMain = run('git', ['rev-parse', 'origin/main'], work);
+    void alignedMain;
+
     const created = run(process.execPath, [script, 'npm', '--version', '0.3.1', '--create'], work);
     assert.match(created, /Created release\/npm-0\.3\.1/);
     assert.equal(run('git', ['branch', '--show-current'], work), 'release/npm-0.3.1');
-    assert.equal(run('git', ['rev-parse', 'HEAD'], work), alignedMain);
+    assert.equal(run('git', ['rev-parse', 'HEAD'], work), restoredMain);
     for (const name of ['contracts', 'core', 'engine-workbox', 'build-verifier', 'sw-runtime', 'client-runtime', 'vite', 'entry-resilience', 'vue', 'react']) {
       assert.equal(JSON.parse(run('git', ['show', `HEAD:packages/${name}/package.json`], work)).version, '0.3.0');
       assert.equal(JSON.parse(readFileSync(join(work, 'packages', name, 'package.json'), 'utf8')).version, '0.3.1');
