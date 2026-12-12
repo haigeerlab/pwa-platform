@@ -8,6 +8,7 @@ import { test } from "node:test";
 import {
   ALL_PUBLIC_PACKAGES,
   PACKAGE_LAYERS,
+  buildPackumentUrl,
   parseArgs,
   publishLayers,
   verifyManifestChecksums,
@@ -34,7 +35,7 @@ test("parseArgs validates semver, tag, prerelease guard, and tarball-dir", () =>
     parseArgs(["--version", "0.4.4", "--tag", "latest", "--tarball-dir", "dist-tgz"]),
     {
       dryRun: false,
-      pollAttempts: 30,
+      pollAttempts: 36,
       pollIntervalMs: 10_000,
       version: "0.4.4",
       tag: "latest",
@@ -90,39 +91,47 @@ test("verifyManifestChecksums resolves relative tarballDir to absolute paths so 
   }
 });
 
+test("buildPackumentUrl appends cache-busting query param to bypass edge CDN TTL", () => {
+  assert.equal(
+    buildPackumentUrl("@pwa-platform/contracts", 123456),
+    "https://registry.npmjs.org/@pwa-platform/contracts?_=123456",
+  );
+});
+
 test("publishLayers enforces 6-layer order, idempotency, and async visibility polling", async () => {
   const tarballs = new Map(ALL_PUBLIC_PACKAGES.map((name) => [name, `/tmp/${name}.tgz`]));
   const published = new Set(["contracts"]); // Layer 1 already published -> resume from Layer 2
   const visibilityChecks = new Map();
   const events = [];
 
-  const exec = (args) => {
-    if (args[0] === "view") {
-      const target = args[1];
-      const field = args[2];
-      const pkg = target.replace(/@0\.4\.4$/, "");
-      if (field === "version") {
-        if (published.has(pkg.replace("@pwa-platform/", ""))) {
-          return { status: 0, stdout: JSON.stringify("0.4.4"), stderr: "" };
-        }
-        return { status: 1, stdout: "", stderr: "npm error code E404" };
-      }
-      if (field === "dist.tarball") {
-        const count = (visibilityChecks.get(pkg) ?? 0) + 1;
-        visibilityChecks.set(pkg, count);
-        // Simulate async npm processing: first 2 polls return E404, 3rd returns tarball URL.
-        if (count < 3) return { status: 1, stdout: "", stderr: "npm error 404 Not Found" };
-        return {
-          status: 0,
-          stdout: JSON.stringify(`https://registry.npmjs.org/${pkg}/-/${pkg.split("/")[1]}-0.4.4.tgz`),
-          stderr: "",
-        };
-      }
-      if (field === "dist-tags") {
-        return { status: 0, stdout: JSON.stringify({ latest: "0.4.3", next: "0.4.4" }), stderr: "" };
-      }
+  const fetchPackument = async (npmName) => {
+    const shortName = npmName.replace("@pwa-platform/", "");
+    if (!published.has(shortName)) {
+      return { "dist-tags": { latest: "0.4.3", next: "0.1.0-beta.2" }, versions: {} };
     }
+    if (shortName === "contracts") {
+      return {
+        "dist-tags": { latest: "0.4.3", next: "0.4.4" },
+        versions: { "0.4.4": { dist: { tarball: `https://registry.npmjs.org/${npmName}/-/contracts-0.4.4.tgz` } } },
+      };
+    }
+    const count = (visibilityChecks.get(npmName) ?? 0) + 1;
+    visibilityChecks.set(npmName, count);
+    // Simulate stale CDN / async npm processing: first 2 polls return old tags/missing version, 3rd propagates.
+    if (count < 3) {
+      return { "dist-tags": { latest: "0.4.3", next: "0.1.0-beta.2" }, versions: {} };
+    }
+    return {
+      "dist-tags": { latest: "0.4.3", next: "0.4.4" },
+      versions: {
+        "0.4.4": {
+          dist: { tarball: `https://registry.npmjs.org/${npmName}/-/${shortName}-0.4.4.tgz` },
+        },
+      },
+    };
+  };
 
+  const exec = (args) => {
     if (args[0] === "publish") {
       const pkg = args[1].replace(/^\/tmp\/|\.tgz$/g, "");
       events.push(`publish:${pkg}`);
@@ -142,6 +151,7 @@ test("publishLayers enforces 6-layer order, idempotency, and async visibility po
     pollAttempts: 5,
     pollIntervalMs: 0,
     exec,
+    fetchPackument,
     fetchHead: async (url) => {
       events.push(`head:${url}`);
       return true;
@@ -173,11 +183,11 @@ test("publishLayers fails fast on poll timeout and supports dry-run without poll
     tarballs,
     dryRun: true,
     exec: (args) => {
-      if (args[0] === "view") return { status: 1, stdout: "", stderr: "E404" };
       assert.equal(args.includes("--dry-run"), true);
       assert.equal(args.includes("--provenance"), false);
       return { status: 0, stdout: "", stderr: "" };
     },
+    fetchPackument: async () => null,
     fetchHead: async () => {
       headCalls += 1;
       return true;
@@ -198,8 +208,9 @@ test("publishLayers fails fast on poll timeout and supports dry-run without poll
         pollIntervalMs: 0,
         exec: (args) => {
           if (args[0] === "publish") return { status: 0, stdout: "", stderr: "" };
-          return { status: 1, stdout: "", stderr: "E404" };
+          return { status: 1, stdout: "", stderr: "unexpected" };
         },
+        fetchPackument: async () => ({ "dist-tags": { latest: "0.4.3" }, versions: {} }),
         fetchHead: async () => false,
         sleep: async () => {},
         log: () => {},
