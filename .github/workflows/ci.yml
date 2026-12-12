@@ -51,49 +51,70 @@ jobs:
           require-lockfile: true
 
       - name: Lint
+        if: matrix.node == '24'
         run: pnpm lint
 
       - name: Build
         run: pnpm build
 
       - name: Build documentation site
+        if: matrix.node == '24'
         run: pnpm docs:build
+
+      - name: Check publishable package metadata and exports
+        if: matrix.node == '24'
+        run: pnpm check:publish
 
       - name: Check the supported browser floor
         run: pnpm check:browser-floor
 
       - name: Test documentation API status checker
+        if: matrix.node == '24'
         run: node --test scripts/check-doc-public-api.test.mjs
 
-      - name: Check documentation against published npm API
+      - name: Check documentation against workspace declarations
+        if: matrix.node == '24'
         run: pnpm docs:check-public-api
 
       - name: Test feature evidence checker
+        if: matrix.node == '24'
         run: node --test scripts/check-feature-evidence.test.mjs
 
       - name: Check feature evidence ledger
+        if: matrix.node == '24'
         run: pnpm docs:check-evidence
+
+      - name: Test workspace runner and npm publisher scripts
+        if: matrix.node == '24'
+        run: node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs
 
       - name: Test release branch rules
         run: pnpm test:release-branch
 
       - name: Check A6 upload preflight isolation
+        if: matrix.node == '24'
         run: node --test scripts/portable-a6-cloudflare.test.mjs
 
       - name: Test
+        env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
         run: pnpm test
 
       - name: Typecheck
+        if: matrix.node == '24'
+        env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
         run: pnpm typecheck
 
       - name: Dependency audit (report only)
+        if: matrix.node == '24'
         # Advisories are reported but do not fail the job; handling follows docs/operations/dependency-changes.md.
         continue-on-error: true
         run: pnpm audit --ignore-registry-errors
 
   windows-build:
     # Real Windows path handling is required for nested Vite assetsDir values and pnpm subprocesses.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: Windows build (Node 24)
     runs-on: windows-latest
     timeout-minutes: 30
@@ -125,10 +146,10 @@ jobs:
       - name: Test browser floor type fixtures and runtime trap paths on Windows
         run: node --test scripts/browser-floor-types.test.mjs scripts/test-support/legacy-engine.test.mjs
 
-  browser:
-    # Gating jobs: every non-draft PR, every push to main, manual runs; not the nightly schedule.
+  browser-core:
+    # Gating Chrome shard 1: core runtime and harness browser suites.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
-    name: Browser (Google Chrome stable, Node 24)
+    name: Browser shard 1 — Core & Runtime (Chrome, Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -148,7 +169,53 @@ jobs:
         # Browser tests use this runner-provided Chrome (channel "chrome"); the workflow never downloads browsers.
         run: google-chrome --version
 
-      - name: Browser tests
+      - name: Build workspace
+        run: pnpm build
+
+      - name: Browser tests (core & runtime shard)
+        env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
+          PWA_WORKSPACE_FILTERS: "@pwa-platform/browser-test-harness,@pwa-platform/engine-workbox,@pwa-platform/sw-runtime,@pwa-platform/client-runtime,@pwa-platform/push"
+        run: pnpm test:browser
+
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-traces-chrome-core
+          path: packages/*/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  browser-frameworks:
+    # Gating Chrome shard 2: vite, entry-resilience, e2e apps, and tarball onboarding smoke.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+    name: Browser shard 2 — Vite, Entry & E2E (Chrome, Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js, install with frozen lockfile
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+
+      - name: Show preinstalled Google Chrome version
+        run: google-chrome --version
+
+      - name: Build workspace
+        run: pnpm build
+
+      - name: Browser tests (vite, entry & e2e shard)
+        env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
+          PWA_WORKSPACE_FILTERS: "@pwa-platform/vite,@pwa-platform/entry-resilience,@pwa-platform/examples-browser-e2e"
         run: pnpm test:browser
 
       - name: Newcomer onboarding smoke (packages installed from packed tarballs, offline)
@@ -160,7 +227,67 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: playwright-traces-chrome
+          name: playwright-traces-chrome-frameworks
+          path: packages/*/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  browser:
+    # Ruleset aggregator preserving the exact required check name while keeping the two Chrome shards parallel.
+    needs: [browser-core, browser-frameworks]
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false))
+    name: Browser (Google Chrome stable, Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify both Chrome browser shards succeeded
+        env:
+          SHARD_CORE: ${{ needs.browser-core.result }}
+          SHARD_FRAMEWORKS: ${{ needs.browser-frameworks.result }}
+        run: node scripts/check-ci-needs.mjs
+
+  browser-nuxt:
+    # Private deferred package (five full Nuxt+Nitro builds); runs after merges, nightly, and on demand without blocking PRs.
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Browser (Nuxt private, non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm and Node.js, install with frozen lockfile
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+
+      - name: Show preinstalled Google Chrome version
+        run: google-chrome --version
+
+      - name: Build workspace
+        run: pnpm build
+
+      - name: Browser tests (private Nuxt package)
+        env:
+          PWA_SKIP_IMPLICIT_BUILD: "1"
+          PWA_WORKSPACE_FILTERS: "@pwa-platform/nuxt"
+        run: pnpm test:browser
+
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: playwright-traces-nuxt
           path: packages/*/test-results/
           if-no-files-found: ignore
           retention-days: 14

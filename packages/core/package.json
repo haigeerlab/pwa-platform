@@ -3,6 +3,11 @@
   "version": "0.4.3",
   "description": "Compile PWA Platform policies into deployment plans.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haigeerlab/pwa-platform.git",
+    "directory": "packages/core"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {

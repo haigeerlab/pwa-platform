@@ -1,0 +1,173 @@
+name: Release npm (OIDC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Target release version matching packages/*/package.json (e.g. 0.4.4 or 0.4.4-next.1)"
+        required: true
+        type: string
+      dist_tag:
+        description: "npm dist-tag for all 10 public packages"
+        required: true
+        default: "next"
+        type: choice
+        options:
+          - next
+          - latest
+      dry_run:
+        description: "Validate tarballs with npm publish --dry-run (skip registry writes)"
+        required: true
+        default: false
+        type: boolean
+
+# Least privilege by default; only the publish job receives id-token: write inside the protected environment.
+permissions:
+  contents: read
+
+# Serialize releases so two concurrent runs cannot interleave 6-layer publishes.
+concurrency:
+  group: release-npm-pwa-platform
+  cancel-in-progress: false
+
+jobs:
+  prepare-and-pack:
+    if: github.ref == 'refs/heads/main'
+    name: Prepare and pack 10 packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate release inputs and workspace version alignment
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ inputs.dist_tag }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.TARGET_VERSION ?? "";
+            const tag = process.env.DIST_TAG ?? "";
+            if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/.test(version)) {
+              throw new Error(`Invalid target version: ${version}`);
+            }
+            if (tag !== "next" && tag !== "latest") {
+              throw new Error(`Invalid dist_tag: ${tag}`);
+            }
+            if (version.includes("-") && tag === "latest") {
+              throw new Error(`Prerelease version ${version} cannot target dist-tag latest`);
+            }
+            const contracts = JSON.parse(fs.readFileSync("packages/contracts/package.json", "utf8"));
+            if (contracts.version !== version) {
+              throw new Error(`Workspace packages/contracts version is ${contracts.version}, expected ${version}`);
+            }
+          '
+
+      - name: Set up pnpm and Node.js, install with frozen lockfile
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+
+      - name: Build all packages
+        run: pnpm build
+
+      - name: Verify publishable metadata, exports, and repository fields
+        run: pnpm check:publish
+
+      - name: Run offline tarball onboarding smoke
+        run: pnpm test:onboarding-smoke
+
+      - name: Pack 10 public packages and generate SHA-256 manifest
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          rm -rf release-tarballs
+          mkdir -p release-tarballs
+          for name in contracts core engine-workbox build-verifier sw-runtime client-runtime vite entry-resilience vue react; do
+            pnpm --filter "@pwa-platform/$name" pack --pack-destination release-tarballs
+          done
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { createHash } = require("node:crypto");
+            const version = process.env.TARGET_VERSION;
+            const commitSha = process.env.COMMIT_SHA;
+            const names = ["contracts", "core", "engine-workbox", "build-verifier", "sw-runtime", "client-runtime", "vite", "entry-resilience", "vue", "react"];
+            const packages = names.map((name) => {
+              const filename = `pwa-platform-${name}-${version}.tgz`;
+              const fullPath = path.join("release-tarballs", filename);
+              if (!fs.existsSync(fullPath)) {
+                throw new Error(`Expected packed tarball not found: ${fullPath}`);
+              }
+              const sha256 = createHash("sha256").update(fs.readFileSync(fullPath)).digest("hex");
+              return { name, npmName: `@pwa-platform/${name}`, filename, sha256 };
+            });
+            fs.writeFileSync("release-tarballs/manifest.json", JSON.stringify({ version, commitSha, packages }, null, 2));
+          '
+          ls -lh release-tarballs
+
+      - name: Upload packed tarballs artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-tarballs
+          path: release-tarballs/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: prepare-and-pack
+    name: Publish 10 packages via OIDC (6-layer order)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24 (OIDC without registry auth token)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Upgrade npm CLI to latest for OIDC and provenance support
+        run: |
+          npm install -g npm@latest
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const ver = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const [major, minor, patch] = ver.split(".").map(Number);
+            console.log(`npm CLI version: ${ver}`);
+            if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && (patch ?? 0) < 1)))) {
+              throw new Error(`npm >= 11.5.1 required for OIDC publishing, got ${ver}`);
+            }
+          '
+
+      - name: Download verified tarballs artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-tarballs
+          path: release-tarballs
+
+      - name: Publish 10 packages in 6-layer dependency order
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ inputs.dist_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=(--version "$TARGET_VERSION" --tag "$DIST_TAG" --tarball-dir release-tarballs)
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          node scripts/publish-npm-packages.mjs "${ARGS[@]}"

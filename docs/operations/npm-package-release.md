@@ -1,10 +1,29 @@
 # npm 包发布流程
 
-本流程只处理 `@pwa-platform/*` 库包分发，不替代[业务应用生产发布门禁](release-and-incident-runbook.md)。历史版本的证据见 `tasks/package-distribution/release-*.md`。十个公开包共享一个版本；下面是代码已合入 `main` 后的常规正式版路径。
+本流程只处理 `@pwa-platform/*` 库包分发，不替代[业务应用生产发布门禁](release-and-incident-runbook.md)。历史版本的证据见 `tasks/package-distribution/release-*.md`。十个公开包共享一个版本；优先使用基于 **GitHub Actions + npm OIDC Trusted Publishing** 的受控发布路径，本地手动路径仅作应急降级备用。
 
-## 快速路径：复用 main 的验证
+## 推荐路径：GitHub Actions OIDC 受控发布
 
-目标是从**已通过完整 CI 的 `main` 提交**到十包可安装约十分钟；npm 服务延迟与交互式 2FA 会影响实际时间。先核对该提交的完整 CI 结果和 SHA；若最新 `main` 尚未通过，等待它完成。版本分支只含十包版本号和 Vite 随包 skill 版本，不改运行时代码。若还要改源码或公开契约，先经正常 PR 与完整 CI 合入 `main`。
+十个公开包已在各自的 `package.json` 声明一致的 `repository.url` 与 `repository.directory`（由 `pnpm check:publish` 强制核对），通过 `.github/workflows/release-npm.yml`（`Release npm (OIDC)`）完成零静态密钥发布与 SLSA Provenance 签名：
+
+1. **前置核对**：目标版本已通过常规 PR 统一更新全部十个 `packages/*/package.json` 的 `version` 以及 `packages/vite/skills/pwa-onboarding/SKILL.md` 的 `metadata.version` 并合入 `main`，且该 `main` 提交的完整 CI 全绿。
+2. **首次绑定提示（npmjs.com）**：每个公开包需在 npmjs.com 包设置中绑定 Trusted Publisher（Owner：`haigeerlab`、Repo：`pwa-platform`、Workflow：`release-npm.yml`、Environment：`npm-release`）。新建连接有 48 小时 `Pending validation` 窗口，建议绑定后随即发起一次 `workflow_dispatch`（预发布可先走 `dist_tag: next`）完成激活。
+3. **手动触发与单次审批**：在 GitHub Actions 选择 `Release npm (OIDC)`（仅允许在 `main` 分支运行），填写：
+   - `version`：必须与当前 `main` 上十个包的 `package.json` 版本完全一致；
+   - `dist_tag`：`next` 或 `latest`（含 `-` 后缀的预发布版本严禁选择 `latest`）；
+   - `dry_run`：可选干跑校验。
+   工作流先完成打包、`pnpm check:publish`、`pnpm test:onboarding-smoke` 与 tarball SHA-256 清单生成，随后在受保护的 `npm-release` Environment 暂停等待维护者点击一次 **Approve**。
+4. **六层幂等发布与层间轮询**：批准后由 `scripts/publish-npm-packages.mjs` 按严格六层依赖顺序执行 `npm publish --provenance`：
+   `contracts` → (`core`, `engine-workbox`, `build-verifier`) → `sw-runtime` → `client-runtime` → `vite` → (`entry-resilience`, `vue`, `react`)。
+   - **幂等续跑**：每包发布前先查 registry 是否已存在目标版本，已发布则自动跳过；若中途因瞬时故障中断，修正后直接重跑即可从断点续传。
+   - **层间可见性门禁**：受 npm 异步入库延迟影响，每层发布后脚本会轮询 `npm view` 直到目标版本、`dist-tag` 与 tarball `HTTP 200` 全部收敛（默认最多 5 分钟），确认下层可下载后才发布上一层。
+5. **发布后收尾**：全部十包可见并打 `v<version>` Annotated Tag 保护，更新 `website/reference/packages.md` 后如需核对线上 `latest` 声明一致性，可显式运行 `pnpm docs:check-public-api -- --registry`。
+
+---
+
+## 应急手动路径：复用 main 的验证（本地 `npm stage` 降级方案）
+
+若 GitHub OIDC 或 Actions 不可用，可退回本地手动路径：目标是从**已通过完整 CI 的 `main` 提交**到十包可安装约十分钟；npm 服务延迟与交互式 2FA 会影响实际时间。先核对该提交的完整 CI 结果和 SHA；若最新 `main` 尚未通过，等待它完成。版本分支只含十包版本号和 Vite 随包 skill 版本，不改运行时代码。若还要改源码或公开契约，先经正常 PR 与完整 CI 合入 `main`。
 
 ```bash
 version=0.3.2  # 换成本次确定的目标版本

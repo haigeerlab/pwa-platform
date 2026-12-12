@@ -20,6 +20,14 @@ for (const name of ordered) {
   if (pkg.publishConfig?.registry !== 'https://registry.npmjs.org/' || pkg.publishConfig?.access !== 'public' || pkg.publishConfig?.tag !== 'latest') {
     throw new Error(`Invalid publish target: ${name}`);
   }
+  const expectedRepositoryUrl = 'https://github.com/haigeerlab/pwa-platform.git';
+  if (
+    pkg.repository?.type !== 'git' ||
+    pkg.repository?.url !== expectedRepositoryUrl ||
+    pkg.repository?.directory !== `packages/${name}`
+  ) {
+    throw new Error(`Invalid repository metadata: ${name}`);
+  }
   if (!pkg.files?.includes('dist') || !existsSync(join(directory, 'README.md')) || readFileSync(join(directory, 'LICENSE'), 'utf8') !== license) {
     throw new Error(`Incomplete package files: ${name}`);
   }

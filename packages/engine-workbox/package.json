@@ -3,6 +3,11 @@
   "version": "0.4.3",
   "description": "Internal Workbox precache and runtime-cache engine for PWA Platform.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haigeerlab/pwa-platform.git",
+    "directory": "packages/engine-workbox"
+  },
   "type": "module",
   "exports": {
     ".": {

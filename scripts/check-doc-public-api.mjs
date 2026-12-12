@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,6 +84,34 @@ export function detectAvailability(declarations) {
   return available;
 }
 
+export function workspaceDeclarations(repoRoot = root) {
+  const declarations = {};
+  const checkedPackages = new Set();
+  for (const feature of Object.values(features)) {
+    for (const [pkg, path] of feature.declarations) {
+      if (!checkedPackages.has(pkg)) {
+        const distDir = join(repoRoot, 'packages', pkg, 'dist');
+        if (!existsSync(distDir)) {
+          throw new Error(`Missing built declarations in packages/${pkg}/dist; run pnpm build first`);
+        }
+        checkedPackages.add(pkg);
+      }
+      const key = `${pkg}/${path}`;
+      if (declarations[key] !== undefined) continue;
+      const file = join(repoRoot, 'packages', pkg, path);
+      declarations[key] = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    }
+  }
+  return declarations;
+}
+
+export function parseMode(argv = []) {
+  const normalized = argv[0] === '--' ? argv.slice(1) : argv;
+  if (normalized.length === 0 || (normalized.length === 1 && normalized[0] === '--workspace')) return 'workspace';
+  if (normalized.length === 1 && normalized[0] === '--registry') return 'registry';
+  throw new Error(`Unsupported arguments: ${argv.join(' ')} (expected none or --registry)`);
+}
+
 function registryDeclarations(version) {
   const temporary = mkdtempSync(join(tmpdir(), 'pwa-public-api-'));
   try {
@@ -111,14 +139,22 @@ function registryDeclarations(version) {
   }
 }
 
-function main() {
+function main(argv = process.argv.slice(2)) {
+  const mode = parseMode(argv);
   const version = publishedVersion();
-  const latest = JSON.parse(execFileSync('npm', ['view', '@pwa-platform/vite', 'dist-tags.latest', '--json'], { encoding: 'utf8' }));
-  if (latest !== version) throw new Error(`website says npm ${version}, registry latest is ${latest}`);
-  const available = detectAvailability(registryDeclarations(version));
+  const declarations =
+    mode === 'registry'
+      ? (() => {
+          const latest = JSON.parse(execFileSync('npm', ['view', '@pwa-platform/vite', 'dist-tags.latest', '--json'], { encoding: 'utf8' }));
+          if (latest !== version) throw new Error(`website says npm ${version}, registry latest is ${latest}`);
+          return registryDeclarations(version);
+        })()
+      : workspaceDeclarations();
+  const available = detectAvailability(declarations);
   const errors = validateDocs(version, available, markdownFiles(join(root, 'website')));
   if (errors.length > 0) throw new Error(errors.join('\n'));
-  process.stdout.write(`Website API status matches published npm ${version}: ${JSON.stringify(available)}\n`);
+  const scopeLabel = mode === 'registry' ? `published npm ${version}` : `workspace declarations (documented npm ${version})`;
+  process.stdout.write(`Website API status matches ${scopeLabel}: ${JSON.stringify(available)}\n`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
