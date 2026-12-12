@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import {
   ALL_PUBLIC_PACKAGES,
@@ -67,6 +67,25 @@ test("verifyManifestChecksums verifies all 10 tarballs and rejects tampering", (
       /SHA-256 mismatch/,
     );
   } finally {
+    fixture.cleanup();
+  }
+});
+
+test("verifyManifestChecksums resolves relative tarballDir to absolute paths so npm never treats owner/repo as GitHub shorthand", () => {
+  const fixture = createTarballFixture("0.4.4-next.1");
+  const prevCwd = process.cwd();
+  try {
+    process.chdir(dirname(fixture.dir));
+    const tarballs = verifyManifestChecksums({
+      tarballDir: basename(fixture.dir),
+      version: "0.4.4-next.1",
+    });
+    assert.equal(tarballs.size, 10);
+    for (const filePath of tarballs.values()) {
+      assert.equal(isAbsolute(filePath), true, `Expected absolute path, got ${filePath}`);
+    }
+  } finally {
+    process.chdir(prevCwd);
     fixture.cleanup();
   }
 });

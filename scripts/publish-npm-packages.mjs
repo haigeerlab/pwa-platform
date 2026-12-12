@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -67,7 +67,7 @@ export function parseArgs(argv) {
 }
 
 export function verifyManifestChecksums({ tarballDir, version }) {
-  const manifestPath = join(tarballDir, "manifest.json");
+  const manifestPath = resolve(tarballDir, "manifest.json");
   if (!existsSync(manifestPath)) {
     throw new Error(`Missing release manifest: ${manifestPath}`);
   }
@@ -101,7 +101,7 @@ export function verifyManifestChecksums({ tarballDir, version }) {
     if (!entry) {
       throw new Error(`Manifest is missing public package: ${name}`);
     }
-    const filePath = join(tarballDir, entry.filename);
+    const filePath = resolve(tarballDir, entry.filename);
     if (!existsSync(filePath)) {
       throw new Error(`Missing tarball file: ${filePath}`);
     }
