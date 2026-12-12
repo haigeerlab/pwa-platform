@@ -1,6 +1,6 @@
 {
   "name": "@pwa-platform/sw-runtime",
-  "version": "0.4.0",
+  "version": "0.4.3",
   "description": "Service worker and recovery runtime for PWA Platform.",
   "license": "MIT",
   "type": "module",
@@ -45,7 +45,7 @@
     "test:browser:real": "playwright test --config playwright.real.config.ts",
     "test:browser:android": "playwright test --config playwright.android.config.ts",
     "test:browser:ios": "playwright test --config playwright.ios.config.ts",
-    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.worker.json && tsc --noEmit --project tsconfig.browser.json"
+    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.worker.json && tsc --noEmit --project tsconfig.browser.json && tsc --noEmit --project tsconfig.floor.json"
   },
   "dependencies": {
     "@pwa-platform/contracts": "workspace:*",

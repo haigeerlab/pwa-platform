@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.3 (2026-11-11)
+
+Patch release of all ten public `@pwa-platform/*` packages. No public API, PWA identity, scope, worker URL or cache policy changes. Rebuild and deploy the host; the generated worker script changes, so hosts take one ordinary worker update.
+
+- **Service worker inactive on Safari 13 (`sw-runtime`, `engine-workbox`, `client-runtime`, `entry-resilience`):** since 0.4.1 the internal URL check called `new URL(value, undefined)` when no base was given, and Safari 13 throws for an explicit `undefined` base. On Safari 13 the worker activated but treated every request as unparsable and passed it through, so a hanging network never showed the offline page, and it dropped the update confirmation as coming from an unknown window, so "Update" did nothing. The check now omits the base when there is none. Safari 14 and later, Chromium and Firefox were not affected.
+- **Default update notice spacing in older browsers (`vue`, `react`):** the button row no longer uses flex `gap` (Chrome/Edge 84, Safari 14.1, iOS 14.5); each button carries half the gap as margin and the row pulls back by the same amount, so buttons keep their 0.5rem spacing on older browsers. The width gets a fixed `24rem` fallback before `min()` for Firefox before 75. In current Chrome the layout is identical, measured for all positions, narrow screens, a single button, long custom text and every width from 150 to 420px.
+- **Generated workers target the supported browser floor (`@pwa-platform/vite`):** the platform and recovery workers are bundled with an explicit build target of Chrome 80, Edge 80, Firefox 74, Safari 13.1 and iOS 13.4 (ADR-0053) instead of the host Vite's default (Chrome 111 / Safari 16.4 in Vite 8). Newer syntax in the worker is lowered, for example optional chaining becomes equivalent null checks; behaviour is unchanged. The worker script content changes, so hosts take one ordinary worker update after upgrading.
+
+## 0.4.2 (2026-11-11)
+
+Patch release of all ten public `@pwa-platform/*` packages. No public API, PWA identity, scope, worker or cache policy changes.
+
+- **Default update notice visible in older browsers (`vue`, `react`):** `update-notice.css` positioned the notice only with logical inset properties, which Chrome/Edge before 87 and Safari before 14.1 (iOS before 14.5) ignore. There the fixed notice stayed at its static position at the end of the page, usually outside the viewport, so users never saw the update prompt. A physical `top`/`right`/`bottom`/`left` fallback now applies only in browsers without logical properties (`@supports not (inset-inline-start: 0)`); browsers that support them, including right-to-left pages, keep the previous rules unchanged.
+- **Upgrade:** update the packages and rebuild; hosts that import `@pwa-platform/vue/update-notice.css` or `@pwa-platform/react/update-notice.css` get the fix with no code change.
+
+## 0.4.1 (2026-11-11)
+
+Patch release of all ten public `@pwa-platform/*` packages. No public API, PWA identity, scope, worker URL or cache policy changes.
+
+- **Older browsers no longer fail at startup (`client-runtime`, `sw-runtime`, `engine-workbox`, `entry-resilience`):** browser-side code no longer calls `URL.canParse` (Chrome 120 / Firefox 115 / Safari 17), `Object.hasOwn` (Chrome 93 / Firefox 92 / Safari 15.4) or `AbortSignal.timeout` (Chrome 103 / Firefox 100 / Safari 16), and no longer uses `??=`. Before, `createPwaClient` threw during config validation and the generated `sw.js` and recovery worker threw on start-up in browsers without them, so the page could white-screen and the worker never installed; on Safari 13.1 / Chrome 80 / Firefox 74 both now start. Entry-recovery probes keep their 5-second timeout with an `AbortController` and timer, so they no longer report every origin unreachable on those browsers.
+- **Offline and entry-recovery pages (`vite`, `entry-resilience`):** the full-viewport cover uses `top`/`right`/`bottom`/`left` instead of `inset`, which Safari before 14.1 ignores. Generated CSP hashes change; deploy the rebuilt pages together with their headers as usual.
+- **Upgrade:** rebuild and deploy the host. The worker script content changes, so hosts take the update through their normal worker update flow.
+
 ## 0.4.0 (2026-10-06)
 
 Upgrade all ten public `@pwa-platform/*` packages together. This release improves weak-network navigation and the generated offline page; it adds no business response caching.
