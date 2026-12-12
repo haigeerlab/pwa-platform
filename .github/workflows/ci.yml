@@ -147,9 +147,9 @@ jobs:
         run: node --test scripts/browser-floor-types.test.mjs scripts/test-support/legacy-engine.test.mjs
 
   browser-core:
-    # Gating Chrome shard 1: core runtime and harness browser suites.
+    # Gating Chrome shard 1: runtime, entry-resilience, e2e apps, and tarball onboarding smoke.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
-    name: Browser shard 1 — Core & Runtime (Chrome, Node 24)
+    name: Browser shard 1 — Runtime, Entry & E2E (Chrome, Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -172,11 +172,14 @@ jobs:
       - name: Build workspace
         run: pnpm build
 
-      - name: Browser tests (core & runtime shard)
+      - name: Browser tests (runtime, entry & e2e shard)
         env:
           PWA_SKIP_IMPLICIT_BUILD: "1"
-          PWA_WORKSPACE_FILTERS: "@pwa-platform/browser-test-harness,@pwa-platform/engine-workbox,@pwa-platform/sw-runtime,@pwa-platform/client-runtime,@pwa-platform/push"
+          PWA_WORKSPACE_FILTERS: "@pwa-platform/browser-test-harness,@pwa-platform/engine-workbox,@pwa-platform/sw-runtime,@pwa-platform/client-runtime,@pwa-platform/push,@pwa-platform/entry-resilience,@pwa-platform/examples-browser-e2e"
         run: pnpm test:browser
+
+      - name: Newcomer onboarding smoke (packages installed from packed tarballs, offline)
+        run: pnpm test:onboarding-smoke
 
       - name: Upload Playwright traces on failure
         if: failure()
@@ -188,9 +191,9 @@ jobs:
           retention-days: 14
 
   browser-frameworks:
-    # Gating Chrome shard 2: vite, entry-resilience, e2e apps, and tarball onboarding smoke.
+    # Gating Chrome shard 2: dedicated runner for @pwa-platform/vite browser suite.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
-    name: Browser shard 2 — Vite, Entry & E2E (Chrome, Node 24)
+    name: Browser shard 2 — Vite Adapter (Chrome, Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -212,14 +215,11 @@ jobs:
       - name: Build workspace
         run: pnpm build
 
-      - name: Browser tests (vite, entry & e2e shard)
+      - name: Browser tests (vite shard)
         env:
           PWA_SKIP_IMPLICIT_BUILD: "1"
-          PWA_WORKSPACE_FILTERS: "@pwa-platform/vite,@pwa-platform/entry-resilience,@pwa-platform/examples-browser-e2e"
+          PWA_WORKSPACE_FILTERS: "@pwa-platform/vite"
         run: pnpm test:browser
-
-      - name: Newcomer onboarding smoke (packages installed from packed tarballs, offline)
-        run: pnpm test:onboarding-smoke
 
       - name: Upload Playwright traces on failure
         # Traces (retain-on-failure) and screenshots from failed browser tests, so a flaky run leaves evidence
