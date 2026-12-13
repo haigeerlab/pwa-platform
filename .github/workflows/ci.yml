@@ -44,7 +44,7 @@ jobs:
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
         # pnpm version comes from packageManager in package.json.
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@${{ matrix.node }}
           cache: true
@@ -125,7 +125,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -138,7 +138,7 @@ jobs:
         run: tar -cf dist-bundle.tar packages/*/dist
 
       - name: Upload Linux dist artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-dist-bundle
           path: dist-bundle.tar
@@ -158,7 +158,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -193,7 +193,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -222,7 +222,7 @@ jobs:
 
       - name: Upload Playwright traces on failure
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-traces-chrome-core
           path: packages/*/test-results/
@@ -243,7 +243,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -270,7 +270,7 @@ jobs:
         # Traces (retain-on-failure) and screenshots from failed browser tests, so a flaky run leaves evidence
         # (review N7). Only written for failures, so a passing run uploads nothing.
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-traces-chrome-frameworks
           path: packages/*/test-results/
@@ -306,7 +306,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -331,7 +331,7 @@ jobs:
 
       - name: Upload Playwright traces on failure
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-traces-nuxt
           path: packages/*/test-results/
@@ -354,7 +354,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -381,7 +381,7 @@ jobs:
 
       - name: Upload Playwright traces on failure
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-traces-edge
           path: packages/*/test-results/
@@ -404,7 +404,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -448,7 +448,7 @@ jobs:
         # Traces (retain-on-failure) and screenshots from failed browser tests, so a flaky run leaves evidence
         # (review N7). Only written for failures, so a passing run uploads nothing.
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-traces-engines
           path: packages/*/test-results/
@@ -471,7 +471,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm and Node.js, install with frozen lockfile
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
           runtime: node@24
           cache: true
@@ -492,7 +492,7 @@ jobs:
 
       - name: Upload Playwright traces on failure
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-traces-network
           path: packages/*/test-results/
