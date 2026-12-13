@@ -8,8 +8,9 @@
 // Dependency-free by design (no npm packages, only Node builtins): this script runs as a plain build step, not
 // through the package's own TypeScript/test toolchain, so it must not need `pnpm install` to have already run.
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { platform } from "node:process";
 import { fileURLToPath } from "node:url";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -23,3 +24,6 @@ const dirty = git(["status", "--porcelain"]).trim().length > 0;
 
 const buildInfo = { commit, dirty };
 writeFileSync(join(packageDir, "dist", "build-info.json"), `${JSON.stringify(buildInfo, null, 2)}\n`, "utf8");
+if (platform !== "win32") {
+  chmodSync(join(packageDir, "dist", "bin.js"), 0o755);
+}

@@ -12,7 +12,7 @@ test('default full workspace operations run implicit build first', () => {
     ['--recursive', '--no-bail', '--workspace-concurrency=1', 'run', 'test:browser'],
   ]);
   assert.deepEqual(planWorkspaceCommands({ operation: 'build' }), [
-    ['--recursive', '--no-bail', 'run', 'build'],
+    ['--recursive', 'run', 'build'],
   ]);
 });
 
@@ -28,6 +28,24 @@ test('skips implicit build when PWA_SKIP_IMPLICIT_BUILD=1 or --no-build is passe
   assert.deepEqual(
     planWorkspaceCommands({ operation: 'test', args: ['--', '--no-build'] }),
     [['--recursive', '--no-bail', 'run', 'test']],
+  );
+});
+
+test('installs webkit and firefox once for test:browser:engines unless PWA_SKIP_PLAYWRIGHT_INSTALL=1', () => {
+  assert.deepEqual(
+    planWorkspaceCommands({ operation: 'test:browser:engines' }),
+    [
+      ['--recursive', 'run', 'build'],
+      ['--filter', '@pwa-platform/sw-runtime', 'exec', 'playwright', 'install', 'webkit', 'firefox'],
+      ['--recursive', '--no-bail', '--workspace-concurrency=1', 'run', 'test:browser:engines'],
+    ],
+  );
+  assert.deepEqual(
+    planWorkspaceCommands({
+      operation: 'test:browser:engines',
+      env: { PWA_SKIP_IMPLICIT_BUILD: '1', PWA_SKIP_PLAYWRIGHT_INSTALL: '1' },
+    }),
+    [['--recursive', '--no-bail', '--workspace-concurrency=1', 'run', 'test:browser:engines']],
   );
 });
 

@@ -1,17 +1,29 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PRIVATE_PACKAGES, PUBLIC_PACKAGES, REPOSITORY_URL } from './public-packages.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ordered = ['contracts', 'core', 'engine-workbox', 'build-verifier', 'sw-runtime', 'client-runtime', 'vite', 'entry-resilience', 'vue', 'react'];
-const expected = new Set(ordered.map((name) => `@pwa-platform/${name}`));
+const expected = new Set(PUBLIC_PACKAGES.map((name) => `@pwa-platform/${name}`));
 const version = JSON.parse(readFileSync(join(root, 'packages', 'contracts', 'package.json'), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/.test(version)) {
   throw new Error(`Invalid public package version: ${version}`);
 }
 const license = readFileSync(join(root, 'packages', 'contracts', 'LICENSE'), 'utf8');
 const published = new Set();
-for (const name of ordered) {
+
+function collectExportTargets(node, targets = []) {
+  if (typeof node === 'string') {
+    targets.push(node);
+  } else if (Array.isArray(node)) {
+    for (const item of node) collectExportTargets(item, targets);
+  } else if (node && typeof node === 'object') {
+    for (const value of Object.values(node)) collectExportTargets(value, targets);
+  }
+  return targets;
+}
+
+for (const name of PUBLIC_PACKAGES) {
   const directory = join(root, 'packages', name);
   const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
   if (pkg.name !== `@pwa-platform/${name}` || pkg.version !== version || pkg.private === true || pkg.license !== 'MIT') {
@@ -20,10 +32,9 @@ for (const name of ordered) {
   if (pkg.publishConfig?.registry !== 'https://registry.npmjs.org/' || pkg.publishConfig?.access !== 'public' || pkg.publishConfig?.tag !== 'latest') {
     throw new Error(`Invalid publish target: ${name}`);
   }
-  const expectedRepositoryUrl = 'https://github.com/haigeerlab/pwa-platform.git';
   if (
     pkg.repository?.type !== 'git' ||
-    pkg.repository?.url !== expectedRepositoryUrl ||
+    pkg.repository?.url !== REPOSITORY_URL ||
     pkg.repository?.directory !== `packages/${name}`
   ) {
     throw new Error(`Invalid repository metadata: ${name}`);
@@ -55,17 +66,15 @@ for (const name of ordered) {
       }
     }
   }
-  for (const entry of Object.values(pkg.exports ?? {})) {
-    const targets = typeof entry === 'string' ? [entry] : Object.values(entry);
-    for (const target of targets) {
-      if (typeof target === 'string' && !existsSync(join(directory, target))) {
-        throw new Error(`Missing export: ${name} ${target}`);
-      }
+  for (const target of collectExportTargets(pkg.exports ?? {})) {
+    const resolvedTarget = join(directory, target);
+    if (!existsSync(resolvedTarget) || !statSync(resolvedTarget).isFile()) {
+      throw new Error(`Missing or non-file export: ${name} ${target}`);
     }
   }
   published.add(pkg.name);
 }
-for (const name of ['browser-test-harness', 'examples-browser-e2e', 'nuxt', 'push', 'offline-write', 'release-tools']) {
+for (const name of PRIVATE_PACKAGES) {
   const pkg = JSON.parse(readFileSync(join(root, 'packages', name, 'package.json'), 'utf8'));
   if (pkg.private !== true) throw new Error(`Deferred package is public: ${name}`);
 }

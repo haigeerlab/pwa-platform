@@ -1,12 +1,10 @@
-import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { CLOUDFLARE_PROJECTS as projects, fetchWithTimeout, r2Curl, readKeychain as keychain, sha256 } from "./lib/cloudflare.mjs";
 import { matchesLivePagesFile } from "./live-pages-file.mjs";
 import { spawnPnpm } from "./spawn-pnpm.mjs";
-
-const projects = { react: "pwa-platform-react-demo", vue: "pwa-platform-vue-demo" };
 const bucket = "pwa-platform-release-artifacts";
 const args = Object.fromEntries(process.argv.slice(2).map((item) => {
   const match = /^--([a-z0-9-]+)=(.*)$/.exec(item);
@@ -116,22 +114,13 @@ try {
 }
 
 async function pagesGet(path) {
-  const response = await globalThis.fetch(`https://api.cloudflare.com/client/v4${path}`, {
+  const response = await fetchWithTimeout(`https://api.cloudflare.com/client/v4${path}`, {
     headers: { Authorization: `Bearer ${pagesToken}` },
   });
   if (!response.ok) throw new Error(`Pages API returned HTTP ${response.status}`);
   const body = await response.json();
   if (!body.success || !body.result) throw new Error("Pages API did not return a valid project or deployment");
   return body.result;
-}
-function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
-function keychain(service) {
-  if (process.platform !== "darwin") return undefined;
-  try {
-    return execFileSync("/usr/bin/security", ["find-generic-password", "-a", process.env.USER ?? "", "-s", service, "-w"], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch { return undefined; }
 }
 function runPnpm(command) {
   const result = spawnPnpm(command, { cwd: root, encoding: "utf8" });
@@ -150,15 +139,10 @@ function wrangler(command) {
   try { return JSON.parse(result.stdout); } catch { throw new Error("Pages deployment list was not JSON"); }
 }
 function request(method, endpoint, file) {
-  const command = ["-q", "-K", "-", "--silent", "--show-error", "--output", method === "GET" ? file : devNull,
-    "--write-out", "%{http_code}", "--request", method];
+  const command = ["--output", method === "GET" ? file : devNull, "--write-out", "%{http_code}", "--request", method];
   if (method === "PUT") command.push("--data-binary", `@${file}`, "--header", "Content-Type: application/json", "--header", "If-None-Match: *");
   command.push(endpoint);
-  const result = spawnSync("curl", command, { input: config, encoding: "utf8", maxBuffer: 1024 * 1024 });
-  if (result.error || result.status !== 0 || !/^\d{3}$/.test(result.stdout.trim())) {
-    throw new Error("R2 deployment index request failed before a valid HTTP response");
-  }
-  return Number(result.stdout.trim());
+  return r2Curl(command, config);
 }
 function requireStatus(actual, expectedStatus, action) {
   if (actual !== expectedStatus) throw new Error(`R2 ${action} returned HTTP ${actual}, expected ${expectedStatus}`);

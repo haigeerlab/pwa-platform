@@ -8,7 +8,6 @@
 // single object store `cache-entries` (keyPath `id`, one record per `cacheName + '|' + url`), with a non-unique
 // index named `cacheName`.
 const DATABASE_NAME = "workbox-expiration";
-const DATABASE_VERSION = 1;
 const OBJECT_STORE_NAME = "cache-entries";
 
 /**
@@ -45,7 +44,7 @@ async function mayExist(): Promise<boolean> {
 function openExistingDatabase(): Promise<IDBDatabase | undefined> {
   return new Promise((resolve, reject) => {
     let didNotExist = false;
-    const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+    const request = indexedDB.open(DATABASE_NAME);
     request.onupgradeneeded = (): void => {
       didNotExist = true;
       request.transaction?.abort();

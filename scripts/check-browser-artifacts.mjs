@@ -3,7 +3,7 @@
 // .browserslistrc: es-check for syntax and ES built-ins, ESLint's compat rule plus the restricted list for web APIs.
 // Usage: node scripts/check-browser-artifacts.mjs   (run after `pnpm build`; builds the React and Vue examples itself)
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,15 +94,27 @@ export function collectModuleClosure(htmlFile, outDir, base = '/') {
   return [...seen].map((file) => ({ file, module: true, category: 'recovery-module', source: htmlFile }));
 }
 
+/** Expected browser-side dist subdirectories derived from BROWSER_SOURCE. */
+export function expectedPackageDistDirs(base = root) {
+  return Object.entries(BROWSER_SOURCE).flatMap(([name, dirs]) =>
+    dirs.map((dir) => join(base, 'packages', name, dir.replace(/^src/, 'dist'))),
+  );
+}
+
 /**
- * Fails unless every expected input is present: each category, each browser package, and each source within a
- * category (each example's workers, inline scripts and recovery modules), with no empty file. A scan that silently
- * lost one package or one example would otherwise still pass on the rest.
+ * Fails unless every expected input is present: each category, each browser package, each expected dist
+ * directory (when supplied), and each source within a category, with no empty file.
  */
-export function assertInputs(entries, { categories = REQUIRED_CATEGORIES, packages = Object.keys(BROWSER_SOURCE), sources = [] } = {}) {
+export function assertInputs(
+  entries,
+  { categories = REQUIRED_CATEGORIES, packages = Object.keys(BROWSER_SOURCE), directories = [], sources = [] } = {},
+) {
   const missing = [
     ...categories.filter((category) => !entries.some((entry) => entry.category === category)),
     ...packages.filter((name) => !entries.some((entry) => entry.category === 'package-dist' && entry.source === name)).map((name) => `package ${name}`),
+    ...directories
+      .filter((dir) => !entries.some((entry) => entry.category === 'package-dist' && (entry.file.startsWith(dir + '/') || entry.file.startsWith(dir + '\\'))))
+      .map((dir) => `directory ${relative(root, dir).replaceAll('\\', '/')}`),
     ...sources.filter(([category, source]) => !entries.some((entry) => entry.category === category && entry.source === source)).map(([category, source]) => `${category} from ${source}`),
   ];
   const empty = entries.filter((entry) => !existsSync(entry.file) || statSync(entry.file).size === 0).map((entry) => entry.file);
@@ -128,6 +140,36 @@ async function esCheck(entry) {
   return code === 0 ? undefined : output.trim();
 }
 
+async function esCheckBatch(entries, isModule, concurrency = 8) {
+  if (entries.length === 0) return new Map();
+  const args = [
+    ES_CHECK,
+    'checkBrowser',
+    `--files=${entries.map((entry) => entry.file).join(',')}`,
+    '--checkFeatures',
+    '--browserslistPath',
+    join(root, '.browserslistrc'),
+    `--allowList=${ALLOW_LIST}`,
+  ];
+  if (isModule) args.push('--module');
+  const { code } = await run(process.execPath, args);
+  if (code === 0) return new Map();
+
+  // When a batch reports any failure, fall back to per-file checks so each failing file keeps exact attribution.
+  const results = new Map();
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+      while (next < entries.length) {
+        const entry = entries[next++];
+        const reason = await esCheck(entry).catch((error) => `check failed to run: ${error.message}`);
+        if (reason !== undefined) results.set(entry.file, reason);
+      }
+    }),
+  );
+  return results;
+}
+
 function webApiLinter(sourceType) {
   return new ESLint({
     cwd: root,
@@ -151,17 +193,22 @@ async function webApis(entry, linters) {
 /** Checks every entry; returns `{ file, reason }` for each failure. */
 export async function checkFiles(entries, concurrency = 8) {
   const linters = { module: webApiLinter('module'), script: webApiLinter('script') };
+  const [moduleEsFailures, scriptEsFailures] = await Promise.all([
+    esCheckBatch(entries.filter((entry) => entry.module), true, concurrency),
+    esCheckBatch(entries.filter((entry) => !entry.module), false, concurrency),
+  ]);
   const failures = [];
+  for (const entry of entries) {
+    const reason = moduleEsFailures.get(entry.file) ?? scriptEsFailures.get(entry.file);
+    if (reason !== undefined) failures.push({ file: entry.file, reason });
+  }
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
       while (next < entries.length) {
         const entry = entries[next++];
-        for (const check of [esCheck, webApis]) {
-          // One file's error is recorded as that file's failure; the scan carries on so every result is reported.
-          const reason = await check(entry, linters).catch((error) => `check failed to run: ${error.message}`);
-          if (reason !== undefined) failures.push({ file: entry.file, reason });
-        }
+        const reason = await webApis(entry, linters).catch((error) => `check failed to run: ${error.message}`);
+        if (reason !== undefined) failures.push({ file: entry.file, reason });
       }
     }),
   );
@@ -184,26 +231,30 @@ function base(appOut) {
 
 async function main() {
   const outDir = mkdtempSync(join(tmpdir(), 'browser-floor-scan-'));
-  const entries = [...collectPackageDist()];
-  const apps = buildExamples(outDir);
-  for (const appOut of apps) {
-    for (const name of ['sw.js', 'pwa-recovery-worker.js']) entries.push({ file: join(appOut, name), module: false, category: 'worker', source: appOut });
-    for (const html of readdirSync(appOut).filter((name) => name.endsWith('.html'))) {
-      entries.push(...extractInlineScripts(join(appOut, html), join(outDir, 'inline', basename(appOut))));
+  try {
+    const entries = [...collectPackageDist()];
+    const apps = buildExamples(outDir);
+    for (const appOut of apps) {
+      for (const name of ['sw.js', 'pwa-recovery-worker.js']) entries.push({ file: join(appOut, name), module: false, category: 'worker', source: appOut });
+      for (const html of readdirSync(appOut).filter((name) => name.endsWith('.html'))) {
+        entries.push(...extractInlineScripts(join(appOut, html), join(outDir, 'inline', basename(appOut))));
+      }
+      entries.push(...collectModuleClosure(join(appOut, 'pwa-entry.html'), appOut, base(appOut)));
     }
-    entries.push(...collectModuleClosure(join(appOut, 'pwa-entry.html'), appOut, base(appOut)));
+    const sources = apps.flatMap((appOut) => [['worker', appOut], ['inline-script', join(appOut, 'offline.html')], ['recovery-module', join(appOut, 'pwa-entry.html')]]);
+    assertInputs(entries, { directories: expectedPackageDistDirs(), sources });
+    for (const category of REQUIRED_CATEGORIES) {
+      const list = entries.filter((entry) => entry.category === category);
+      console.log(`${category} (${list.length}):`);
+      for (const entry of list) console.log(`  ${relative(root, entry.file).startsWith('..') ? relative(outDir, entry.file) : relative(root, entry.file)}`);
+    }
+    const failures = await checkFiles(entries);
+    for (const failure of failures) console.error(`\n✖ ${failure.file}\n${failure.reason}`);
+    console.log(`\n${entries.length} files checked against ${readBaseline().join(', ')}: ${failures.length} failure(s)`);
+    process.exitCode = failures.length === 0 ? 0 : 1;
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
   }
-  const sources = apps.flatMap((appOut) => [['worker', appOut], ['inline-script', join(appOut, 'offline.html')], ['recovery-module', join(appOut, 'pwa-entry.html')]]);
-  assertInputs(entries, { sources });
-  for (const category of REQUIRED_CATEGORIES) {
-    const list = entries.filter((entry) => entry.category === category);
-    console.log(`${category} (${list.length}):`);
-    for (const entry of list) console.log(`  ${relative(root, entry.file).startsWith('..') ? relative(outDir, entry.file) : relative(root, entry.file)}`);
-  }
-  const failures = await checkFiles(entries);
-  for (const failure of failures) console.error(`\n✖ ${failure.file}\n${failure.reason}`);
-  console.log(`\n${entries.length} files checked against ${readBaseline().join(', ')}: ${failures.length} failure(s)`);
-  process.exitCode = failures.length === 0 ? 0 : 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

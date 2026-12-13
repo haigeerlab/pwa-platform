@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { assertInputs, checkFiles, collectModuleClosure, collectPackageDist, extractInlineScripts } from './check-browser-artifacts.mjs';
+import { assertInputs, checkFiles, collectModuleClosure, collectPackageDist, expectedPackageDistDirs, extractInlineScripts } from './check-browser-artifacts.mjs';
 
 function fixture(files) {
   const dir = mkdtempSync(join(tmpdir(), 'browser-floor-'));
@@ -80,6 +80,19 @@ test('missing inputs fail per category, per package and per source, and empty fi
   assert.throws(() => assertInputs(present.filter((entry) => entry.source !== 'react' || entry.category !== 'package-dist'), all), /package react/);
   assert.throws(() => assertInputs(present.filter((entry) => entry.source !== 'vue' || entry.category !== 'worker'), all), /worker from vue/);
   assert.throws(() => assertInputs([...present, { file: join(dir, 'empty.js'), category: 'worker', source: 'vue' }], all), /empty/);
+  assert.throws(
+    () =>
+      assertInputs(
+        [{ file: join(dir, 'packages/sw-runtime/dist/shared/a.js'), category: 'package-dist', source: 'sw-runtime' }],
+        {
+          categories: ['package-dist'],
+          packages: ['sw-runtime'],
+          directories: [join(dir, 'packages/sw-runtime/dist/shared'), join(dir, 'packages/sw-runtime/dist/worker')],
+        },
+      ),
+    /directory .*sw-runtime\/dist\/worker/,
+  );
+  assert.ok(expectedPackageDistDirs().some((d) => d.replaceAll('\\', '/').endsWith('sw-runtime/dist/worker')));
 });
 
 test('script tags are read by attribute, in any order, spacing or case', () => {

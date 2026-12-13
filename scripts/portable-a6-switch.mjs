@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fetchWithTimeout, readKeychain as keychain } from "./lib/cloudflare.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const targetArg = process.argv[2];
@@ -16,23 +16,19 @@ const v2 = JSON.parse(readFileSync(resolve(evidenceDir, `${targetArg}-v2.json`),
 if (!v1.ok || !v2.ok || v1.origin !== target.origin || v2.origin !== target.origin) throw new Error("A6 release evidence is incomplete");
 const desired = version === "v1" ? v1.deploymentId : v2.deploymentId;
 const expectedCurrent = version === "v1" ? v2.deploymentId : v1.deploymentId;
-function keychain(service) {
-  try { return execFileSync("/usr/bin/security", ["find-generic-password", "-a", process.env.USER ?? "", "-s", service, "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
-  catch { return undefined; }
-}
 const token = process.env.CLOUDFLARE_API_TOKEN || keychain("PWA Platform Cloudflare Pages");
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || keychain("PWA Platform Cloudflare Pages Account ID");
 if (!token || !accountId) throw new Error("A6 Pages credential unavailable");
 const base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${target.project}`;
 async function current() {
-  const response = await globalThis.fetch(base, { headers: { Authorization: `Bearer ${token}` } });
+  const response = await fetchWithTimeout(base, { headers: { Authorization: `Bearer ${token}` } });
   if (!response.ok) throw new Error(`A6 project lookup HTTP ${response.status}`);
   const body = await response.json();
   if (!body.success || body.result?.name !== target.project || `https://${body.result.subdomain}` !== target.origin) throw new Error("A6 target identity changed");
   return body.result.canonical_deployment?.id;
 }
 if (await current() !== expectedCurrent) throw new Error(`A6 ${targetArg} is not at the expected predecessor; stop`);
-const response = await globalThis.fetch(`${base}/deployments/${desired}/rollback`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{}" });
+const response = await fetchWithTimeout(`${base}/deployments/${desired}/rollback`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{}" });
 if (!response.ok) throw new Error(`A6 rollback API HTTP ${response.status}; inspect current deployment before retry`);
 const body = await response.json();
 if (!body.success) throw new Error("A6 rollback API did not report success; inspect current deployment before retry");

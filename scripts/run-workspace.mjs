@@ -81,6 +81,9 @@ export function planWorkspaceCommands({ operation, args = [], env = {}, workspac
     if (!skipImplicitBuild && operation !== "build") {
       commands.push(["--recursive", "run", "build"]);
     }
+    if (operation === "test:browser:engines" && env.PWA_SKIP_PLAYWRIGHT_INSTALL !== "1") {
+      commands.push(["--filter", "@pwa-platform/sw-runtime", "exec", "playwright", "install", "webkit", "firefox"]);
+    }
     const filterArgs = filters.flatMap((name) => ["--filter", name]);
     commands.push([...filterArgs, "--no-bail", ...concurrency, "run", operation]);
     return commands;
@@ -92,6 +95,9 @@ export function planWorkspaceCommands({ operation, args = [], env = {}, workspac
       // A package without workspace dependencies matches nothing here, which is fine.
       commands.push(["--filter", `${target}^...`, "run", "build"]);
     }
+    if (operation === "test:browser:engines" && env.PWA_SKIP_PLAYWRIGHT_INSTALL !== "1") {
+      commands.push(["--filter", "@pwa-platform/sw-runtime", "exec", "playwright", "install", "webkit", "firefox"]);
+    }
     // A misspelled package name must fail instead of silently running nothing.
     commands.push(["--filter", target, "--fail-if-no-match", "run", operation]);
     return commands;
@@ -100,10 +106,14 @@ export function planWorkspaceCommands({ operation, args = [], env = {}, workspac
   if (!skipImplicitBuild && operation !== "build") {
     commands.push(["--recursive", "run", "build"]);
   }
+  if (operation === "test:browser:engines" && env.PWA_SKIP_PLAYWRIGHT_INSTALL !== "1") {
+    commands.push(["--filter", "@pwa-platform/sw-runtime", "exec", "playwright", "install", "webkit", "firefox"]);
+  }
   // Every non-build operation runs to the end and fails once at the end: one flaky package must not hide the other
   // packages' results (spec/browser-test-harness.md, "增补：全仓非构建操作不在首个失败处中止"). The exit code still
-  // reports any failure. `build` above keeps stopping at the first failure, since later packages need earlier dists.
-  commands.push(["--recursive", "--no-bail", ...concurrency, "run", operation]);
+  // reports any failure. `build` stops at the first failure, since later packages need earlier dists.
+  const bailFlags = operation === "build" ? [] : ["--no-bail"];
+  commands.push(["--recursive", ...bailFlags, ...concurrency, "run", operation]);
   return commands;
 }
 

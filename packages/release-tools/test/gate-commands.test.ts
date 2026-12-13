@@ -49,10 +49,15 @@ const CI_RUN_EXCLUSIONS: ReadonlySet<string> = new Set([
   "node --test scripts/portable-a6-cloudflare.test.mjs",
   // Publishability metadata check guards npm OIDC releases and distribution contracts in CI, outside ADR-0031 local gate.
   "pnpm check:publish",
-  // Unit tests for CI workspace sharding and OIDC npm publish helper scripts.
-  "node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs",
-  // Ruleset aggregator verifying both parallel Chrome browser shards succeeded.
-  "node scripts/check-ci-needs.mjs",
+  // Unit tests for CI workspace sharding, OIDC npm publish, packing, shared Cloudflare helpers, and internal-term checks.
+  "node --test scripts/run-workspace.test.mjs scripts/publish-npm-packages.test.mjs scripts/pack-npm-packages.test.mjs scripts/lib/cloudflare.test.mjs scripts/check-internal-terms.test.mjs",
+  // Packs and restores prebuilt dist outputs across Ubuntu Node 24 jobs to avoid duplicate full builds.
+  "tar -cf dist-bundle.tar packages/*/dist",
+  "tar -xf dist-bundle.tar && rm -f dist-bundle.tar",
+  // Reads the pinned Playwright version to scope the engine-smoke browser cache key.
+  "echo \"version=$(node -p \"require('./packages/sw-runtime/node_modules/@playwright/test/package.json').version\")\" >> \"$GITHUB_OUTPUT\"",
+  // Ruleset aggregator verifying both parallel Chrome browser shards succeeded without checking out git.
+  "node -e 'if (process.env.SHARD_CORE !== \"success\" || process.env.SHARD_FRAMEWORKS !== \"success\") { console.error(\"Chrome shards failed:\", process.env.SHARD_CORE, process.env.SHARD_FRAMEWORKS); process.exit(1); }'",
   // Windows compatibility checks exercise platform-specific paths and process launch, outside the release gate.
   "pnpm --filter @pwa-platform/vite test",
   "pnpm --filter @pwa-platform/entry-resilience test",
@@ -63,7 +68,40 @@ const CI_RUN_EXCLUSIONS: ReadonlySet<string> = new Set([
   // Installs the engine-smoke browsers with their Linux system libraries; the gate's own command downloads the same
   // browsers without system packages (ADR-0042).
   "pnpm --filter @pwa-platform/sw-runtime exec playwright install --with-deps webkit firefox",
+  "pnpm --filter @pwa-platform/sw-runtime exec playwright install-deps webkit firefox",
 ]);
+
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+
+describe("CI browser shard coverage", () => {
+  it("covers every non-deferred workspace package that defines test:browser without overlap", () => {
+    const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+    const packagesDir = join(repoRoot, "packages");
+    const expectedPackages = readdirSync(packagesDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => JSON.parse(readFileSync(join(packagesDir, entry.name, "package.json"), "utf8")) as {
+        readonly name: string;
+        readonly scripts?: Readonly<Record<string, string>>;
+      })
+      .filter((pkg) => pkg.name !== "@pwa-platform/nuxt" && typeof pkg.scripts?.["test:browser"] === "string")
+      .map((pkg) => pkg.name)
+      .sort();
+
+    const ciText = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
+    const filters = [...ciText.matchAll(/^\s*PWA_WORKSPACE_FILTERS:\s*"([^"]+)"\s*$/gm)].map((match) =>
+      (match[1] ?? "").split(",").map((item) => item.trim()).filter(Boolean),
+    );
+    expect(filters.length).toBeGreaterThanOrEqual(4);
+    const [coreShard = [], frameworksShard = [], nuxtSuite = [], edgeSuite = []] = filters;
+
+    const overlap = coreShard.filter((pkg) => frameworksShard.includes(pkg));
+    expect(overlap).toEqual([]);
+    expect([...coreShard, ...frameworksShard].sort()).toEqual(expectedPackages);
+    expect(nuxtSuite).toEqual(["@pwa-platform/nuxt"]);
+    expect([...edgeSuite].sort()).toEqual(expectedPackages);
+  });
+});
 
 describe("CI parity", () => {
   function ciRunValues(): readonly string[] {

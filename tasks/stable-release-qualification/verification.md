@@ -186,7 +186,7 @@ Vue Drill 初次使用同一 HTTP 200 JSON 目标对照时，只在联网恢复�
 
 随后精确删除该 hosts 记录并刷新 DNS；系统网络环境重新解析到 Cloudflare IPv4／IPv6，对同一 JSON 的 `curl` 返回 HTTP 200。没有点击 `Try again`、没有人工刷新，Vue 离线页随后自动回到 `sequence: 1 / status: normal`的线上 JSON。该场景证明“本 Origin 失效 → 默认离线页 → 联网探针恢复”，并不伪称为整机物理断网；两框架的物理断网冷启动另见下段。
 
-随后单独执行断网冷启动：Vue／React 网页 App 先在联网状态打开，两者都显示 v2/registered 并出现真实更新提示；分别点击 `Update` 后提示消失，确认最新 worker 已接管，然后完全退出两个网页 App。由于关闭 Mac Wi-Fi 会同时中断 Codex 控制通道，之后由用户手工关闭 Wi-Fi，从 Finder 中的 `/Users/vilin/Applications/Vue Drill.app` 和 `/Users/vilin/Applications/React Drill.app` 分别冷启动。用户报告两者离线与联网表现一致，均正常显示 v2，无白屏。这是用户手工实机观察，不冒充自动化截图；它补齐两框架的安装窗口冷启动证据，但不补算 Vue 未缓存导航的断网页面可见证据。
+随后单独执行断网冷启动：Vue／React 网页 App 先在联网状态打开，两者都显示 v2/registered 并出现真实更新提示；分别点击 `Update` 后提示消失，确认最新 worker 已接管，然后完全退出两个网页 App。由于关闭 Mac Wi-Fi 会同时中断 Codex 控制通道，之后由用户手工关闭 Wi-Fi，从 Finder 中的 `~/Applications/Vue Drill.app` 和 `~/Applications/React Drill.app` 分别冷启动。用户报告两者离线与联网表现一致，均正常显示 v2，无白屏。这是用户手工实机观察，不冒充自动化截图；它补齐两框架的安装窗口冷启动证据，但不补算 Vue 未缓存导航的断网页面可见证据。
 
 ### Android 非 Chrome 浏览器冒烟（2026-09-27）
 
@@ -212,7 +212,7 @@ Vue Drill 初次使用同一 HTTP 200 JSON 目标对照时，只在联网恢复�
 
 ## R3 iPhone 单 Origin 故障恢复未完成记录（2026-09-27）
 
-设备为实体 iPhone 16 Pro、iOS 27.0；目标是已安装并以独立窗口运行的 React Drill，备用 Origin 为公开 Vue Drill。先在标题明确包含 `vilin的iPhone` 的页面检查器目标上核对 402×874 屏幕、402×812 视口、`display-mode: standalone`、本源 `/app/sw.js` HTTP 200、active registration 与 controller；普通 Safari 另行打开 Vue `/app/` 显示 v2，证明手机联网与备用 Origin 基线可用。此前误选同名 Mac 目标得到的 1800×1169、`standalone=false` 结果已经作废，不计入本节证据。
+设备为实体 iPhone 16 Pro、iOS 27.0；目标是已安装并以独立窗口运行的 React Drill，备用 Origin 为公开 Vue Drill。先在标题明确标识实机 iPhone 的页面检查器目标上核对 402×874 屏幕、402×812 视口、`display-mode: standalone`、本源 `/app/sw.js` HTTP 200、active registration 与 controller；普通 Safari 另行打开 Vue `/app/` 显示 v2，证明手机联网与备用 Origin 基线可用。此前误选同名 Mac 目标得到的 1800×1169、`standalone=false` 结果已经作废，不计入本节证据。
 
 React 侧成功交入序号 3100、`normal`、唯一 Vue 备用入口的清单，在线基线 `checkEntryRecovery({ returnPath })` 返回 `kind:none`。随后在 Safari Web Inspector 为一次精确的本源 `__pwa-entry-probe` URL 创建“阻止请求”本地覆盖，并固定该次测试的缓存破坏随机值；覆盖已启用且重载后，请求仍由 Service Worker 返回普通 HTTP 404，约 0.3 秒内检查继续正确返回 `kind:none`。HTTP 404 代表 Origin 已经给出响应，不能作为网络不可达；因此这两次尝试均未计为故障分支通过。测试后两个本地覆盖均已停用。
 

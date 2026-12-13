@@ -13,3 +13,10 @@ test('converts the floor to bundler targets', () => {
 test('rejects a query that resolves to more than one version per browser', () => {
   assert.throws(() => baselineTargets(['chrome >= 80']), /exactly one version per browser/);
 });
+
+test('rejects a baseline missing any required supported browser', () => {
+  assert.throws(
+    () => baselineTargets(['chrome 80', 'edge 80', 'firefox 74', 'safari 13.1']),
+    /missing a required supported browser: ios_saf/,
+  );
+});
